@@ -112,7 +112,7 @@ new file mode 100644
 index 0000000..1581dde
 --- /dev/null
 +++ b/chrome/browser/ui/views/side_panel/lumo/lumo_media_item_view.cc
-@@ -0,0 +1,565 @@
+@@ -0,0 +1,572 @@
 +// Copyright 2026 seasea1010
 +// Use of this source code is governed by a BSD-style license that can be
 +// found in the LICENSE file.
@@ -140,6 +140,7 @@ index 0000000..1581dde
 +#include "third_party/skia/include/core/SkPathBuilder.h"
 +#include "ui/base/l10n/l10n_util.h"
 +#include "ui/base/metadata/metadata_header_macros.h"
++#include "ui/base/metadata/metadata_impl_macros.h"
 +#include "ui/base/models/image_model.h"
 +#include "ui/color/color_id.h"
 +#include "ui/color/color_provider.h"
@@ -407,6 +408,9 @@ index 0000000..1581dde
 +  bool waving_ = false;
 +  base::RepeatingTimer wave_timer_;
 +};
++
++BEGIN_METADATA(LumoMediaProgressView)
++END_METADATA
 +
 +LumoMediaItemView::LumoMediaItemView(
 +    const std::string& id,
@@ -677,6 +681,9 @@ index 0000000..1581dde
 +  duration_label_->SetText(FormatTime(duration));
 +}
 +
++BEGIN_METADATA(LumoMediaItemView)
++END_METADATA
++
 +}  // namespace lumo_sidebar
 diff --git a/chrome/browser/ui/views/side_panel/lumo/lumo_media_item_view.h b/chrome/browser/ui/views/side_panel/lumo/lumo_media_item_view.h
 new file mode 100644
@@ -818,7 +825,7 @@ new file mode 100644
 index 0000000..49ddcbc
 --- /dev/null
 +++ b/chrome/browser/ui/views/side_panel/lumo/lumo_media_panel_view.cc
-@@ -100,0 +100,114 @@
+@@ -100,0 +100,118 @@
 +// Copyright 2026 seasea1010
 +// Use of this source code is governed by a BSD-style license that can be
 +// found in the LICENSE file.
@@ -835,6 +842,7 @@ index 0000000..49ddcbc
 +#include "components/global_media_controls/public/media_item_manager.h"
 +#include "components/global_media_controls/public/media_item_ui.h"
 +#include "ui/base/l10n/l10n_util.h"
++#include "ui/base/metadata/metadata_impl_macros.h"
 +#include "ui/color/color_id.h"
 +#include "ui/gfx/geometry/insets.h"
 +#include "ui/gfx/text_constants.h"
@@ -931,6 +939,9 @@ index 0000000..49ddcbc
 +void LumoMediaPanelView::UpdateEmptyState() {
 +  empty_label_->SetVisible(items_.empty());
 +}
++
++BEGIN_METADATA(LumoMediaPanelView)
++END_METADATA
 +
 +}  // namespace lumo_sidebar
 diff --git a/chrome/browser/ui/views/side_panel/lumo/lumo_media_panel_view.h b/chrome/browser/ui/views/side_panel/lumo/lumo_media_panel_view.h

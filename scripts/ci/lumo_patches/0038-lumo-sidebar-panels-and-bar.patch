@@ -130,7 +130,7 @@ new file mode 100644
 index 0000000..0b3da5c
 --- /dev/null
 +++ b/chrome/browser/ui/views/side_panel/lumo/lumo_sidebar_bar.cc
-@@ -100,0 +100,264 @@
+@@ -100,0 +100,268 @@
 +// Copyright 2026 seasea1010
 +// Use of this source code is governed by a BSD-style license that can be
 +// found in the LICENSE file.
@@ -160,6 +160,7 @@ index 0000000..0b3da5c
 +#include "components/prefs/pref_service.h"
 +#include "ui/actions/actions.h"
 +#include "ui/base/l10n/l10n_util.h"
++#include "ui/base/metadata/metadata_impl_macros.h"
 +#include "ui/base/models/image_model.h"
 +#include "ui/compositor/layer.h"
 +#include "ui/gfx/geometry/insets.h"
@@ -394,6 +395,9 @@ index 0000000..0b3da5c
 +         profile_->GetPrefs()->GetBoolean(prefs::kLumoSidebarBarCollapsed);
 +}
 +
++BEGIN_METADATA(LumoSidebarBar)
++END_METADATA
++
 +}  // namespace lumo_sidebar
 diff --git a/chrome/browser/ui/views/side_panel/lumo/lumo_sidebar_bar.h b/chrome/browser/ui/views/side_panel/lumo/lumo_sidebar_bar.h
 new file mode 100644
@@ -559,7 +563,7 @@ new file mode 100644
 index 0000000..7a3bda6
 --- /dev/null
 +++ b/chrome/browser/ui/views/side_panel/lumo/lumo_web_panel_view.cc
-@@ -100,0 +100,59 @@
+@@ -100,0 +100,63 @@
 +// Copyright 2026 seasea1010
 +// Use of this source code is governed by a BSD-style license that can be
 +// found in the LICENSE file.
@@ -575,6 +579,7 @@ index 0000000..7a3bda6
 +#include "components/prefs/pref_service.h"
 +#include "content/public/browser/navigation_controller.h"
 +#include "content/public/browser/web_contents.h"
++#include "ui/base/metadata/metadata_impl_macros.h"
 +#include "ui/base/page_transition_types.h"
 +#include "ui/views/controls/webview/webview.h"
 +#include "url/gurl.h"
@@ -617,6 +622,9 @@ index 0000000..7a3bda6
 +  params.transition_type = ui::PAGE_TRANSITION_TYPED;
 +  web_contents_->GetController().LoadURLWithParams(params);
 +}
++
++BEGIN_METADATA(LumoWebPanelView)
++END_METADATA
 +
 +}  // namespace lumo_sidebar
 diff --git a/chrome/browser/ui/views/side_panel/lumo/lumo_web_panel_view.h b/chrome/browser/ui/views/side_panel/lumo/lumo_web_panel_view.h
