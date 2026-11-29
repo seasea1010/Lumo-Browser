@@ -6281,6 +6281,92 @@ _LUMO_RESUME_FIXUP_INSERTIONS = (
      b'\n    // Lumo (patch 0042): discard the selected tabs without closing\n    // them. This is the manual form of what memory saver does\n    // automatically: the tab stays in the strip (shown dimmed, like\n    // an automatically discarded tab) and reloads when revisited.\n    case CommandDiscardTab: {\n      base::UmaHistogramCounts1000(\n          "Tab.ContextMenu.DiscardTab.SelectedTabsCount",\n          selection_model_.size());\n      base::RecordAction(UserMetricsAction("TabContextMenu_DiscardTab"));\n\n      std::vector<int> indices = GetIndicesForCommand(context_index);\n      std::vector<tabs::TabInterface*> tabs = GetTabsAtIndices(indices);\n\n      // A visible (active) tab cannot be discarded. If the active\n      // tab is among the targets, activate a neighbouring tab that\n      // is not itself a target first; if every tab is a target\n      // there is nowhere to move to, so the active tab is skipped.\n      tabs::TabInterface* active_tab = GetActiveTab();\n      const bool active_is_target =\n          active_tab && std::ranges::contains(tabs, active_tab);\n      if (active_is_target) {\n        std::optional<int> neighbour;\n        for (int i = 0; i < count(); ++i) {\n          if (!std::ranges::contains(indices, i)) {\n            neighbour = i;\n            break;\n          }\n        }\n        if (neighbour) {\n          ActivateTabAt(*neighbour,\n                        TabStripUserGestureDetails(\n                            TabStripUserGestureDetails::GestureType::kOther));\n        }\n      }\n\n      for (tabs::TabInterface* tab : tabs) {\n        if (tab == active_tab && active_is_target &&\n            GetActiveTab() == active_tab) {\n          continue;\n        }\n        content::WebContents* contents = tab->GetContents();\n        auto* lifecycle_unit =\n            contents ? resource_coordinator::TabLifecycleUnitExternal::\n                           FromWebContents(contents)\n                     : nullptr;\n        if (lifecycle_unit) {\n          lifecycle_unit->DiscardTab(\n              mojom::LifecycleUnitDiscardReason::\n                  EXTERNAL);\n        }\n      }\n      break;\n    }\n',
      b'Tab.ContextMenu.DiscardTab.SelectedTabsCount', True,
      'tab_strip_model.cc: CommandDiscardTab case (patch 0042)'),
+    # Build #54's chrome.dll link failure (patches 0038/0039): the five
+    # Lumo sidebar classes declare METADATA_HEADER but the .cc files
+    # never defined the metadata, so lld-link reported five undefined
+    # GetClassMetaData symbols. The fixed patches add the
+    # metadata_impl_macros.h include and the BEGIN_METADATA /
+    # END_METADATA block for each class (placed after the class's
+    # member definitions, as side_panel.cc does for its own classes).
+    # Each entry below reproduces exactly the bytes the fixed patch
+    # adds, verified byte-for-byte against the patch post-images.
+    ("chrome/browser/ui/views/side_panel/lumo/lumo_sidebar_bar.cc",
+     b'#include "ui/base/l10n/l10n_util.h"\n',
+     b'#include "ui/base/metadata/metadata_impl_macros.h"\n',
+     b'#include "ui/base/metadata/metadata_impl_macros.h"',
+     False,
+     'chrome/browser/ui/views/side_panel/lumo/lumo_sidebar_bar.cc '
+     '(patch 0038)'),
+    ("chrome/browser/ui/views/side_panel/lumo/lumo_sidebar_bar.cc",
+     b'bool LumoSidebarBar::IsCollapsed() const {\n'
+     b'  return profile_ &&\n'
+     b'         profile_->GetPrefs()->GetBoolean('
+     b'prefs::kLumoSidebarBarCollapsed);\n'
+     b'}\n',
+     b'\nBEGIN_METADATA(LumoSidebarBar)\nEND_METADATA\n',
+     b'BEGIN_METADATA(LumoSidebarBar)',
+     False,
+     'chrome/browser/ui/views/side_panel/lumo/lumo_sidebar_bar.cc: '
+     'BEGIN_METADATA(LumoSidebarBar) (patch 0038)'),
+    ("chrome/browser/ui/views/side_panel/lumo/lumo_web_panel_view.cc",
+     b'#include "ui/base/page_transition_types.h"\n',
+     b'#include "ui/base/metadata/metadata_impl_macros.h"\n',
+     b'#include "ui/base/metadata/metadata_impl_macros.h"',
+     True,
+     'chrome/browser/ui/views/side_panel/lumo/lumo_web_panel_view.cc '
+     '(patch 0038)'),
+    ("chrome/browser/ui/views/side_panel/lumo/lumo_web_panel_view.cc",
+     b'  content::NavigationController::LoadURLParams params(url);\n'
+     b'  params.transition_type = ui::PAGE_TRANSITION_TYPED;\n'
+     b'  web_contents_->GetController().LoadURLWithParams(params);\n'
+     b'}\n',
+     b'\nBEGIN_METADATA(LumoWebPanelView)\nEND_METADATA\n',
+     b'BEGIN_METADATA(LumoWebPanelView)',
+     False,
+     'chrome/browser/ui/views/side_panel/lumo/lumo_web_panel_view.cc: '
+     'BEGIN_METADATA(LumoWebPanelView) (patch 0038)'),
+    ("chrome/browser/ui/views/side_panel/lumo/lumo_media_item_view.cc",
+     b'#include "ui/base/metadata/metadata_header_macros.h"\n',
+     b'#include "ui/base/metadata/metadata_impl_macros.h"\n',
+     b'#include "ui/base/metadata/metadata_impl_macros.h"',
+     False,
+     'chrome/browser/ui/views/side_panel/lumo/lumo_media_item_view.cc '
+     '(patch 0039)'),
+    ("chrome/browser/ui/views/side_panel/lumo/lumo_media_item_view.cc",
+     b'LumoMediaItemView::LumoMediaItemView(\n'
+     b'    const std::string& id,\n',
+     b'BEGIN_METADATA(LumoMediaProgressView)\nEND_METADATA\n\n',
+     b'BEGIN_METADATA(LumoMediaProgressView)',
+     True,
+     'chrome/browser/ui/views/side_panel/lumo/lumo_media_item_view.cc: '
+     'BEGIN_METADATA(LumoMediaProgressView) (patch 0039)'),
+    ("chrome/browser/ui/views/side_panel/lumo/lumo_media_item_view.cc",
+     b'  progress_view_->SetFraction(position.InMillisecondsF() /\n'
+     b'                              duration.InMillisecondsF());\n'
+     b'  current_time_label_->SetText(FormatTime(position));\n'
+     b'  duration_label_->SetText(FormatTime(duration));\n'
+     b'}\n',
+     b'\nBEGIN_METADATA(LumoMediaItemView)\nEND_METADATA\n',
+     b'BEGIN_METADATA(LumoMediaItemView)',
+     False,
+     'chrome/browser/ui/views/side_panel/lumo/lumo_media_item_view.cc: '
+     'BEGIN_METADATA(LumoMediaItemView) (patch 0039)'),
+    ("chrome/browser/ui/views/side_panel/lumo/lumo_media_panel_view.cc",
+     b'#include "ui/base/l10n/l10n_util.h"\n',
+     b'#include "ui/base/metadata/metadata_impl_macros.h"\n',
+     b'#include "ui/base/metadata/metadata_impl_macros.h"',
+     False,
+     'chrome/browser/ui/views/side_panel/lumo/lumo_media_panel_view.cc '
+     '(patch 0039)'),
+    ("chrome/browser/ui/views/side_panel/lumo/lumo_media_panel_view.cc",
+     b'void LumoMediaPanelView::UpdateEmptyState() {\n'
+     b'  empty_label_->SetVisible(items_.empty());\n'
+     b'}\n',
+     b'\nBEGIN_METADATA(LumoMediaPanelView)\nEND_METADATA\n',
+     b'BEGIN_METADATA(LumoMediaPanelView)',
+     False,
+     'chrome/browser/ui/views/side_panel/lumo/lumo_media_panel_view.cc: '
+     'BEGIN_METADATA(LumoMediaPanelView) (patch 0039)'),
 )
 
 # The LumoLockEntry struct and ParseLumoLockEntry helper the
