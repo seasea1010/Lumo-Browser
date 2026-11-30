@@ -694,6 +694,10 @@ diff --git a/chrome/browser/ui/webui/new_tab_page/new_tab_page_ui.cc b/chrome/br
 index 94af8d9..c2df2e4 100644
 --- a/chrome/browser/ui/webui/new_tab_page/new_tab_page_ui.cc
 +++ b/chrome/browser/ui/webui/new_tab_page/new_tab_page_ui.cc
+@@ -69,2 +69,3 @@
+ #include "chrome/browser/ui/webui/new_tab_page/new_tab_page_handler.h"
++#include "chrome/browser/ui/webui/side_panel/customize_chrome/lumo_ntp_customize_handler.h"
+ #include "chrome/browser/ui/webui/new_tab_page/untrusted_source.h"
 @@ -921,6 +921,8 @@ NewTabPageUI::NewTabPageUI(content::WebUI* web_ui)
  
    auto* source = CreateAndAddNewTabPageUiHtmlSource(

@@ -570,6 +570,10 @@ diff --git a/chrome/browser/ui/webui/side_panel/customize_chrome/customize_chrom
 index 9cb5428..a3dd335 100644
 --- a/chrome/browser/ui/webui/side_panel/customize_chrome/customize_chrome_ui.cc
 +++ b/chrome/browser/ui/webui/side_panel/customize_chrome/customize_chrome_ui.cc
+@@ -25,2 +25,3 @@
+ #include "chrome/browser/ui/webui/side_panel/customize_chrome/customize_chrome_page_handler.h"
++#include "chrome/browser/ui/webui/side_panel/customize_chrome/lumo_ntp_customize_handler.h"
+ #include "chrome/browser/ui/webui/side_panel/customize_chrome/customize_chrome_section.h"
 @@ -99,6 +99,8 @@ CustomizeChromeUI::CustomizeChromeUI(content::WebUI* web_ui)
  #endif
    content::WebUIDataSource* source = content::WebUIDataSource::CreateAndAdd(
