@@ -682,6 +682,7 @@ jobs:
         env:
           NOTIFY_KEY: ${{ secrets.LUMO_BUILD_NOTIFY_KEY }}
           NEEDS_JSON: ${{ toJSON(needs) }}
+          GH_TOKEN: ${{ github.token }}
         run: |
           set +e
           if [ -z "$NOTIFY_KEY" ]; then
@@ -690,6 +691,21 @@ jobs:
           fi
           TS=$(date +%s)
           FAILED=$(printf '%s' "$NEEDS_JSON" | jq -r 'to_entries | map(select(.value.result == "failure") | .key) | join(",")')
+          # Collect an excerpt of the failed jobs' logs (task 47): context
+          # around FAILED:/error: lines plus the tail, ~100 lines / ~9.5KB,
+          # so the woken agent can identify the cause without reopening the
+          # log in a browser. Best-effort: if retrieval fails, EXCERPT stays
+          # empty and the notification is still sent without it.
+          EXCERPT=""
+          LOG_TMP=$(mktemp)
+          gh run view "$GITHUB_RUN_ID" --log-failed >"$LOG_TMP" 2>/dev/null
+          if [ -s "$LOG_TMP" ]; then
+            EXCERPT=$( { sed -E 's/\x1b\[[0-9;]*[A-Za-z]//g' "$LOG_TMP" | cut -c1-500 | grep -B 3 -A 8 -E 'FAILED:|error:' | head -n 70
+                         echo '... (tail of failed log) ...'
+                         tail -n 25 "$LOG_TMP" | sed -E 's/\x1b\[[0-9;]*[A-Za-z]//g' | cut -c1-500
+                       } | awk '!seen[$0]++' | head -c 9500 )
+          fi
+          rm -f "$LOG_TMP"
           MSG="${GITHUB_REPOSITORY}.${GITHUB_RUN_ID}.${TS}"
           SIG=$(printf '%s' "$MSG" | openssl dgst -sha256 -hmac "$NOTIFY_KEY" | awk '{print $NF}')
           BODY=$(jq -n \
@@ -699,8 +715,9 @@ jobs:
             --argjson run_number "$GITHUB_RUN_NUMBER" \
             --arg failed "$FAILED" \
             --arg head_sha "$GITHUB_SHA" \
+            --arg log_excerpt "$EXCERPT" \
             --argjson ts "$TS" \
             --arg sig "$SIG" \
-            '{repo: $repo, workflow: $workflow, run_id: $run_id, run_number: $run_number, conclusion: "failure", failed_jobs: ($failed | split(",") | map(select(length > 0))), head_sha: $head_sha, ts: $ts, sig: $sig}')
+            '{repo: $repo, workflow: $workflow, run_id: $run_id, run_number: $run_number, conclusion: "failure", failed_jobs: ($failed | split(",") | map(select(length > 0))), head_sha: $head_sha, log_excerpt: $log_excerpt, ts: $ts, sig: $sig}')
           curl --silent --max-time 30 -A "Mozilla/5.0" -H 'content-type: application/json' -d "$BODY" https://lumo-build-notify.l-quiet-relay3813.workers.dev/notify || true
           exit 0
