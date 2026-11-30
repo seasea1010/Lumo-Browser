@@ -4860,6 +4860,18 @@ def phase_gn(args, ctx, deadline):
 # tree without it simply builds with one password, exactly
 # like a tree set up before the second password existed.
 #
+# Build #58 post-mortem (2026-11-30): patch 0019's A-01
+# rewrite (hash-chain tokens, build #57) replaced the lock
+# code the comment/dialog-state/dialog-loop/RunStartupPasswordLock
+# fixups carried, so those four entries were deleted -- the new
+# patch already contains the second-password support, and no live
+# checkpoint predates the rewrite. The include and constants
+# entries stay: their fixed forms still match the new patch.
+# A tree that still carries the old lock is refused outright
+# by _resume_fixup_reject_pre_a01_lock (LumoUnlockToken() no
+# longer exists in the new code), instead of silently
+# compiling the old, forgeable-token lock.
+#
 # Patch 0025's picker-hosted upgrade welcome (build #30) is
 # deliberately NOT carried by a fixup: it rewires six files
 # (profile picker params/view, the first-run flow controller,
@@ -5468,173 +5480,6 @@ _LUMO_RESUME_FIXUP_REPLACEMENTS = (
         b"L\"lumo-unlock-token\";\n",
         "second lock password constants (startup lock)",
     ),
-    (
-        _CHROME_BROWSER_MAIN_WIN_REL,
-        b"// compiled into the binary; the password itself never is.\n",
-        b"// compiled into the binary; the password itself never is. A\n"
-        b"// second, optional password (the LUMO_LOCK_HASH_2 secret) is\n"
-        b"// configured the same way in lumo_lock_config_2.h; either\n"
-        b"// password unlocks.\n",
-        "second lock password comment (startup lock)",
-    ),
-    (
-        _CHROME_BROWSER_MAIN_WIN_REL,
-        b"struct LumoLockDialogState {\n"
-        b"  std::vector<uint8_t> salt;\n"
-        b"  std::vector<uint8_t> expected_hash;\n"
-        b"  int attempts_left = kLumoLockMaxAttempts;\n"
-        b"  bool unlocked = false;\n"
-        b"};\n",
-        b"struct LumoLockDialogState {\n"
-        b"  std::vector<LumoLockEntry> entries;\n"
-        b"  int matched_entry = -1;\n"
-        b"  int attempts_left = kLumoLockMaxAttempts;\n"
-        b"  bool unlocked = false;\n"
-        b"};\n",
-        "LumoLockDialogState entries (startup lock)",
-    ),
-    (
-        _CHROME_BROWSER_MAIN_WIN_REL,
-        b"          if (LumoPasswordMatches(base::WideToUTF8(password), state->salt,\n"
-        b"                                  state->expected_hash)) {\n"
-        b"            state->unlocked = true;\n"
-        b"            EndDialog(dialog, IDOK);\n"
-        b"          } else if (--state->attempts_left <= 0) {\n",
-        b"          const std::string password_utf8 =\n"
-        b"              base::WideToUTF8(password);\n"
-        b"          int matched_entry = -1;\n"
-        b"          for (size_t i = 0; i < state->entries.size(); ++i) {\n"
-        b"            if (LumoPasswordMatches(password_utf8,\n"
-        b"                                    state->entries[i].salt,\n"
-        b"                                    state->entries[i].expected_hash)) {\n"
-        b"              matched_entry = static_cast<int>(i);\n"
-        b"              break;\n"
-        b"            }\n"
-        b"          }\n"
-        b"          if (matched_entry >= 0) {\n"
-        b"            state->matched_entry = matched_entry;\n"
-        b"            state->unlocked = true;\n"
-        b"            EndDialog(dialog, IDOK);\n"
-        b"          } else if (--state->attempts_left <= 0) {\n",
-        "lock dialog tries every entry (startup lock)",
-    ),
-    (
-        _CHROME_BROWSER_MAIN_WIN_REL,
-        b"bool RunStartupPasswordLock(const base::FilePath& user_data_dir) {\n"
-        b"  if (kLumoLockSaltHex.empty() || kLumoLockHashHex.empty()) {\n"
-        b"    return true;  // The lock is not configured for this build.\n"
-        b"  }\n"
-        b"  std::vector<uint8_t> salt;\n"
-        b"  std::vector<uint8_t> expected_hash;\n"
-        b"  if (!base::HexStringToBytes(kLumoLockSaltHex, &salt) ||\n"
-        b"      !base::HexStringToBytes(kLumoLockHashHex, &expected_hash) ||\n"
-        b"      salt.size() != 16 || expected_hash.size() != crypto::kSHA256Length) {\n"
-        b"    // stage.py validates the injected value before writing the\n"
-        b"    // header, so this can only be a hand-corrupted header. Do not\n"
-        b"    // brick the browser over it; the lock stays off and this is\n"
-        b"    // logged.\n"
-        b"    LOG(ERROR) << \"Lumo startup lock: malformed injected hash; \"\n"
-        b"                  \"lock disabled.\";\n"
-        b"    return true;\n"
-        b"  }\n"
-        b"\n"
-        b"  const base::FilePath token_path =\n"
-        b"      user_data_dir.Append(kLumoUnlockTokenFileName);\n"
-        b"  std::string stored_token;\n"
-        b"  if (base::ReadFileToString(token_path, &stored_token) &&\n"
-        b"      stored_token == LumoUnlockToken(salt, expected_hash)) {\n"
-        b"    return true;  // Already unlocked on a previous launch.\n"
-        b"  }\n"
-        b"\n"
-        b"  LumoLockDialogState state;\n"
-        b"  state.salt = salt;\n"
-        b"  state.expected_hash = expected_hash;\n"
-        b"  if (!ShowLumoLockDialog(&state)) {\n"
-        b"    return false;\n"
-        b"  }\n"
-        b"\n"
-        b"  // Best effort: remember the unlock for the next launch. If the\n"
-        b"  // write fails the password is simply asked again next time.\n"
-        b"  base::CreateDirectory(user_data_dir);\n"
-        b"  if (!base::WriteFile(token_path, LumoUnlockToken(salt, expected_hash))) {\n"
-        b"    LOG(WARNING) << \"Lumo startup lock: could not persist the \"\n"
-        b"                    \"unlock token.\";\n"
-        b"  }\n"
-        b"  return true;\n"
-        b"}\n",
-        b"bool RunStartupPasswordLock(const base::FilePath& user_data_dir) {\n"
-        b"  if (kLumoLockSaltHex.empty() || kLumoLockHashHex.empty()) {\n"
-        b"    return true;  // The lock is not configured for this build.\n"
-        b"  }\n"
-        b"  std::vector<LumoLockEntry> entries;\n"
-        b"  LumoLockEntry primary;\n"
-        b"  if (!ParseLumoLockEntry(kLumoLockSaltHex, kLumoLockHashHex,\n"
-        b"                          &primary)) {\n"
-        b"    // stage.py validates the injected value before writing the\n"
-        b"    // header, so this can only be a hand-corrupted header. Do not\n"
-        b"    // brick the browser over it; the lock stays off and this is\n"
-        b"    // logged.\n"
-        b"    LOG(ERROR) << \"Lumo startup lock: malformed injected hash; \"\n"
-        b"                  \"lock disabled.\";\n"
-        b"    return true;\n"
-        b"  }\n"
-        b"  entries.push_back(std::move(primary));\n"
-        b"  // The optional second password (LUMO_LOCK_HASH_2): either\n"
-        b"  // password unlocks. A malformed second entry is ignored rather\n"
-        b"  // than disabling the lock the first password provides.\n"
-        b"  if (!kLumoLockSaltHex2.empty() || !kLumoLockHashHex2.empty()) {\n"
-        b"    LumoLockEntry secondary;\n"
-        b"    if (ParseLumoLockEntry(kLumoLockSaltHex2, kLumoLockHashHex2,\n"
-        b"                           &secondary)) {\n"
-        b"      entries.push_back(std::move(secondary));\n"
-        b"    } else {\n"
-        b"      LOG(ERROR) << \"Lumo startup lock: malformed second injected \"\n"
-        b"                    \"hash; second password ignored.\";\n"
-        b"    }\n"
-        b"  }\n"
-        b"\n"
-        b"  const base::FilePath token_path =\n"
-        b"      user_data_dir.Append(kLumoUnlockTokenFileName);\n"
-        b"  std::string stored_token;\n"
-        b"  if (base::ReadFileToString(token_path, &stored_token)) {\n"
-        b"    for (const LumoLockEntry& entry : entries) {\n"
-        b"      if (stored_token ==\n"
-        b"          LumoUnlockToken(entry.salt, entry.expected_hash)) {\n"
-        b"        return true;  // Already unlocked on a previous launch.\n"
-        b"      }\n"
-        b"    }\n"
-        b"  }\n"
-        b"\n"
-        b"  LumoLockDialogState state;\n"
-        b"  state.entries = entries;\n"
-        b"  if (!ShowLumoLockDialog(&state)) {\n"
-        b"    return false;\n"
-        b"  }\n"
-        b"\n"
-        b"  // Best effort: remember the unlock for the next launch. The\n"
-        b"  // token is derived from the entry that actually matched, so\n"
-        b"  // unlocking with either password persists. If the write fails\n"
-        b"  // the password is simply asked again next time.\n"
-        b"  const LumoLockEntry& matched =\n"
-        b"      entries[static_cast<size_t>(state.matched_entry)];\n"
-        b"  base::CreateDirectory(user_data_dir);\n"
-        b"  if (!base::WriteFile(\n"
-        b"          token_path,\n"
-        b"          LumoUnlockToken(matched.salt, matched.expected_hash))) {\n"
-        b"    LOG(WARNING) << \"Lumo startup lock: could not persist the \"\n"
-        b"                    \"unlock token.\";\n"
-        b"  }\n"
-        b"  // Lumo (patch 0046): persist which password unlocked, for the\n"
-        b"  // launch notification. Entry 0 is the primary (owner) password;\n"
-        b"  // any later entry is the second (friend) password. Best effort\n"
-        b"  // like the token: a failed write only means the next launch\n"
-        b"  // notification omits the kind.\n"
-        b"  base::WriteFile(user_data_dir.Append(kLumoUnlockKindFileName),\n"
-        b"                  state.matched_entry == 0 ? \"owner\" : \"friend\");\n"
-        b"  return true;\n"
-        b"}\n",
-        "RunStartupPasswordLock multi-entry (startup lock)",
-    ),
     # --- Build #33 fixups (tasks 12/42/43) ---
     (
         _BROWSER_VIEW_REL,
@@ -5717,7 +5562,18 @@ _LUMO_RESUME_FIXUP_REPLACEMENTS = (
     ),
     (_TAB_CONTEXT_MENU_COMMAND_REL,
      b'  CommandGlicUnshare,\n  CommandToggleFocusGroup,\n  CommandNewTabToLeft,\n};\n// LINT.ThenChange(//tools/metrics/histograms/metadata/tab/histograms.xml:TabContextMenuCommand)\n\n',
-     b'  CommandGlicUnshare,\n  CommandToggleFocusGroup,\n  CommandNewTabToLeft,\n  // Lumo (patch 0042): discards the tab without closing it. Added\n  // at the end so no existing command value changes. The\n  // LINT.ThenChange histograms entry for TabContextMenuCommand\n  // must gain a matching value before this is submitted upstream;\n  // Lumo is a private fork, so the presubmit note is recorded here.\n  CommandDiscardTab,\n};\n// LINT.ThenChange(//tools/metrics/histograms/metadata/tab/histograms.xml:TabContextMenuCommand)\n\n',
+     b"  CommandGlicUnshare,\n"
+        b"  CommandToggleFocusGroup,\n"
+        b"  CommandNewTabToLeft,\n"
+        b"  // Lumo (patch 0042): discards the tab without closing it. Added\n"
+        b"  // at the end so no existing command value changes. The matching\n"
+        b"  // \"DiscardTab\" variant for the LINT.ThenChange histograms entry\n"
+        b"  // (TabContextMenuCommand) is added by this same patch in\n"
+        b"  // tools/metrics/histograms/metadata/tab/histograms.xml (C-01).\n"
+        b"  CommandDiscardTab,\n"
+        b"};\n"
+        b"// LINT.ThenChange(//tools/metrics/histograms/metadata/tab/histograms.xml:TabContextMenuCommand)\n"
+        b"\n",
      'CommandDiscardTab appended to TabContextMenuCommand (patch 0042, task 43)'),
     (
         _TAB_MENU_MODEL_REL,
@@ -5916,18 +5772,20 @@ _LUMO_RESUME_FIXUP_REPLACEMENTS = (
         b'    "lumo/lumo_upgrade_welcome.cc",\n'
         b'    "lumo/lumo_upgrade_welcome.h",\n'
         b'    "memory_details.cc",\n',
-        b'    "intranet_redirect_detector.cc",\n'
-        b'    "lumo/lumo_debugger_reporter.cc",\n'
-        b'    "lumo/lumo_debugger_reporter.h",\n'
-        b'    "lumo/lumo_launch_notify.cc",\n'
-        b'    "lumo/lumo_launch_notify.h",\n'
-        b'    "lumo/lumo_ui_font.cc",\n'
-        b'    "lumo/lumo_ui_font.h",\n'
-        b'    "lumo/lumo_github_extension_updater.cc",\n'
-        b'    "lumo/lumo_github_extension_updater.h",\n'
-        b'    "lumo/lumo_upgrade_welcome.cc",\n'
-        b'    "lumo/lumo_upgrade_welcome.h",\n'
-        b'    "memory_details.cc",\n',
+        b"    \"intranet_redirect_detector.cc\",\n"
+        b"    \"lumo/lumo_debug_log.cc\",\n"
+        b"    \"lumo/lumo_debug_log.h\",\n"
+        b"    \"lumo/lumo_debugger_reporter.cc\",\n"
+        b"    \"lumo/lumo_debugger_reporter.h\",\n"
+        b"    \"lumo/lumo_launch_notify.cc\",\n"
+        b"    \"lumo/lumo_launch_notify.h\",\n"
+        b"    \"lumo/lumo_ui_font.cc\",\n"
+        b"    \"lumo/lumo_ui_font.h\",\n"
+        b"    \"lumo/lumo_github_extension_updater.cc\",\n"
+        b"    \"lumo/lumo_github_extension_updater.h\",\n"
+        b"    \"lumo/lumo_upgrade_welcome.cc\",\n"
+        b"    \"lumo/lumo_upgrade_welcome.h\",\n"
+        b"    \"memory_details.cc\",\n",
         "BUILD.gn: launch notify + UI font + GitHub updater sources "
         "(patches 0046/0047/0048)",
     ),
@@ -5936,11 +5794,12 @@ _LUMO_RESUME_FIXUP_REPLACEMENTS = (
         b'#include "chrome/browser/lifetime/browser_shutdown.h"\n'
         b'#include "chrome/browser/lumo/lumo_debugger_reporter.h"\n'
         b'#include "chrome/browser/media/router/chrome_media_router_factory.h"\n',
-        b'#include "chrome/browser/lifetime/browser_shutdown.h"\n'
-        b'#include "chrome/browser/lumo/lumo_launch_notify.h"\n'
-        b'#include "chrome/browser/lumo/lumo_debugger_reporter.h"\n'
-        b'#include "chrome/browser/lumo/lumo_github_extension_updater.h"\n'
-        b'#include "chrome/browser/media/router/chrome_media_router_factory.h"\n',
+        b"#include \"chrome/browser/lifetime/browser_shutdown.h\"\n"
+        b"#include \"chrome/browser/lumo/lumo_launch_notify.h\"\n"
+        b"#include \"chrome/browser/lumo/lumo_debug_log.h\"\n"
+        b"#include \"chrome/browser/lumo/lumo_debugger_reporter.h\"\n"
+        b"#include \"chrome/browser/lumo/lumo_github_extension_updater.h\"\n"
+        b"#include \"chrome/browser/media/router/chrome_media_router_factory.h\"\n",
         "launch notify + GitHub updater includes (patches 0046/0048)",
     ),
     (
@@ -5959,6 +5818,14 @@ _LUMO_RESUME_FIXUP_REPLACEMENTS = (
         b"  // updater for every loaded profile so its startup check runs.\n"
         b"  // No-op for profiles with no registered repositories.\n"
         b"  lumo::github_updater::StartForLoadedProfiles();\n"
+        b"\n"
+        b"  // Lumo (patch 0054): the milestone every startup reaches\n"
+        b"  // when browser start has completed; if a later startup step\n"
+        b"  // crashes, lumo-debug.log and the crash keys show that the\n"
+        b"  // browser got at least this far.\n"
+        b"  lumo::debug::RecordMilestone(\n"
+        b"      \"browser-start\", lumo::debug::MilestonePhase::kSucceeded,\n"
+        b"      \"PostBrowserStart\");\n"
         b"\n"
         b"  browser_process_->browser_policy_connector()->OnBrowserStarted();\n",
         "launch notify + GitHub updater startup calls "
@@ -6006,7 +5873,32 @@ _LUMO_RESUME_FIXUP_REPLACEMENTS = (
     ),
     (_ROUTE_TS_REL,
      b"  // Lumo: Monitor page (Lumo patch 0022). Reached from the Lumo\n  // hub page (patch 0047); there is no direct menu item for it\n  // (the hub has the menu item instead).\n  r.LUMO_MONITOR = r.BASIC.createSection(\n      '/lumoMonitor', 'lumoMonitor',\n      loadTimeData.getString('lumoMonitorPageTitle'));\n\n  // Search page.\n  r.SEARCH = r.BASIC.createSection(\n",
-     b"  // Lumo hub (Lumo patch 0047): a section right below About. It\n  // links to the Lumo Monitor page and to the Lumo font page;\n  // the Monitor section itself has no menu item of its own.\n  r.LUMO = r.BASIC.createSection(\n      '/lumo', 'lumo', loadTimeData.getString('lumoPageTitle'));\n\n  // Lumo: Monitor page (Lumo patch 0022). Reached from the Lumo\n  // hub page (patch 0047); there is no direct menu item for it\n  // (the hub has the menu item instead).\n  r.LUMO_MONITOR = r.BASIC.createSection(\n      '/lumoMonitor', 'lumoMonitor',\n      loadTimeData.getString('lumoMonitorPageTitle'));\n\n  // Lumo font page (Lumo patch 0047): a child of the hub, so\n  // the settings framework shows it as a subpage of the hub.\n  r.LUMO_FONT = r.LUMO.createChild(\n      '/lumoFont', loadTimeData.getString('lumoFontPageTitle'));\n\n  // Search page.\n  r.SEARCH = r.BASIC.createSection(\n",
+     b"  // Lumo hub (Lumo patch 0047): a section right below About. It\n"
+        b"  // links to the Lumo Monitor page and to the Lumo font page;\n"
+        b"  // the Monitor section itself has no menu item of its own.\n"
+        b"  r.LUMO = r.BASIC.createSection(\n"
+        b"      '/lumo', 'lumo', loadTimeData.getString('lumoPageTitle'));\n"
+        b"\n"
+        b"  // Lumo: Monitor page (Lumo patch 0022). Reached from the Lumo\n"
+        b"  // hub page (patch 0047); there is no direct menu item for it\n"
+        b"  // (the hub has the menu item instead).\n"
+        b"  r.LUMO_MONITOR = r.BASIC.createSection(\n"
+        b"      '/lumoMonitor', 'lumoMonitor',\n"
+        b"      loadTimeData.getString('lumoMonitorPageTitle'));\n"
+        b"\n"
+        b"  // Lumo font page (Lumo patch 0047, K-04): a BASIC section\n"
+        b"  // exactly like the Monitor page above, NOT a child of the\n"
+        b"  // hub. As a child route of the hub the page never became\n"
+        b"  // visible in practice (build #56: the hub's font row was\n"
+        b"  // unresponsive while the Monitor section opened fine), so\n"
+        b"  // both hub targets now use the identical createSection\n"
+        b"  // wiring and the hub rows navigate to these sections.\n"
+        b"  r.LUMO_FONT = r.BASIC.createSection(\n"
+        b"      '/lumoFont', 'lumoFont',\n"
+        b"      loadTimeData.getString('lumoFontPageTitle'));\n"
+        b"\n"
+        b"  // Search page.\n"
+        b"  r.SEARCH = r.BASIC.createSection(\n",
      'chrome/browser/resources/settings/route.ts (patch 0047)'),
     (_SETTINGS_MAIN_HTML_REL,
      b'  <div slot="view" id="lumoMonitor">\n    <template is="dom-if" if="[[renderPlugin_(\n        routes_.LUMO_MONITOR, lastRoute_, inSearchMode_)]]">\n      <settings-lumo-monitor-page role="main"\n          class="cr-centered-card-container">\n      </settings-lumo-monitor-page>\n    </template>\n  </div>\n</cr-view-manager>\n',
@@ -6028,10 +5920,45 @@ _LUMO_RESUME_FIXUP_REPLACEMENTS = (
      b'#include "chrome/browser/lifetime/application_lifetime_desktop.h"\n#include "chrome/browser/lumo/lumo_upgrade_welcome.h"\n#include "chrome/browser/prefs/session_startup_pref.h"\n',
      b'#include "chrome/browser/lifetime/application_lifetime_desktop.h"\n#include "chrome/browser/lumo/lumo_ui_font.h"\n#include "chrome/browser/lumo/lumo_upgrade_welcome.h"\n#include "chrome/browser/prefs/session_startup_pref.h"\n',
      'chrome/browser/ui/startup/startup_browser_creator_impl.cc (patch 0047)'),
-    (_STARTUP_BROWSER_CREATOR_REL,
-     b'    if (profile_->IsNewProfile()) {\n      lumo::RecordWelcomeShownBuildNumber(profile_);\n    }\n\n    // If the user has set the preference indicating URLs to show on opening,\n',
-     b'    if (profile_->IsNewProfile()) {\n      lumo::RecordWelcomeShownBuildNumber(profile_);\n    }\n\n    // Lumo (patch 0047): install the chosen UI font as the\n    // default FontList description before the first browser\n    // window (and every widget created from it) exists, so\n    // the whole UI -- tabs, toolbar, omnibox, menus, dialogs\n    // -- picks the font up. No-op when no font is chosen.\n    lumo::ApplyLumoUiFontOverride(profile_);\n\n    // If the user has set the preference indicating URLs to show on opening,\n',
-     'chrome/browser/ui/startup/startup_browser_creator_impl.cc (patch 0047)'),
+    (
+        _STARTUP_BROWSER_CREATOR_REL,
+        b"void StartupBrowserCreatorImpl::Launch(\n"
+        b"    Profile* profile,\n"
+        b"    chrome::startup::IsProcessStartup process_startup,\n"
+        b"    bool restore_tabbed_browser) {\n"
+        b"  DCHECK(profile);\n"
+        b"  profile_ = profile;\n"
+        b"\n"
+        b"#if BUILDFLAG(IS_WIN) || BUILDFLAG(IS_MAC) || BUILDFLAG(IS_LINUX)\n"
+        b"  // Check for DSE integrity if flag is enabled.\n",
+        b"void StartupBrowserCreatorImpl::Launch(\n"
+        b"    Profile* profile,\n"
+        b"    chrome::startup::IsProcessStartup process_startup,\n"
+        b"    bool restore_tabbed_browser) {\n"
+        b"  DCHECK(profile);\n"
+        b"  profile_ = profile;\n"
+        b"\n"
+        b"  // Lumo (patch 0047, K-05): install the chosen UI font as the\n"
+        b"  // default FontList description at the earliest point of the\n"
+        b"  // startup-window path where the profile -- and therefore\n"
+        b"  // the per-profile pref prefs::kLumoUiFontFamily -- is\n"
+        b"  // known. Launch() runs before DetermineURLsAndLaunch() /\n"
+        b"  // DetermineStartupTabs() and before any browser window or\n"
+        b"  // widget for this launch exists, so every surface created\n"
+        b"  // from here on (tabs, toolbar, omnibox, menus, dialogs)\n"
+        b"  // derives from the overridden default FontList. The choice\n"
+        b"  // is a profile pref, so no earlier global hook can apply\n"
+        b"  // it (BrowserProcess initialisation runs before any\n"
+        b"  // profile exists); the previous call site inside\n"
+        b"  // DetermineStartupTabs() ran strictly later, sat behind\n"
+        b"  // that function's early returns, and did not take effect\n"
+        b"  // in build #56. No-op when no font is chosen.\n"
+        b"  lumo::ApplyLumoUiFontOverride(profile_);\n"
+        b"\n"
+        b"#if BUILDFLAG(IS_WIN) || BUILDFLAG(IS_MAC) || BUILDFLAG(IS_LINUX)\n"
+        b"  // Check for DSE integrity if flag is enabled.\n",
+        "chrome/browser/ui/startup/startup_browser_creator_impl.cc (patch 0047, K-05 Launch() site)",
+    ),
     (_LUMO_FONT_PAGE_TS_REL,
         b"import {LifetimeBrowserProxyImpl} from "
         b"'../lifetime_browser_proxy.js';\n",
@@ -6623,6 +6550,29 @@ def _resume_fixup_sync_snapshot_include(data, rel_path):
     )
 
 
+def _resume_fixup_reject_pre_a01_lock(data, rel_path):
+    """Refuse a chrome_browser_main_win.cc that still carries the
+    pre-A-01 startup lock (build #58 post-mortem).
+
+    Patch 0019's A-01 rewrite (hash-chain tokens, build #57)
+    deleted the LumoUnlockToken() helper entirely; the new lock
+    code never calls it. A tree that still does predates the
+    rewrite, and the four lock fixups that used to carry it
+    forward were deleted with it -- no byte spot-fix can turn
+    the old lock into the new one, so refusing is the only
+    honest option (the setup fingerprint already refuses such
+    a checkpoint before the fixups run; this is the backstop).
+    """
+    if b"LumoUnlockToken(" in data:
+        raise StageError(
+            f"Resume fixup: {rel_path}: the startup lock code "
+            f"predates the A-01 hash-chain rewrite (patch 0019): "
+            f"LumoUnlockToken() no longer exists; this tree is not "
+            f"the tree the fixup was written for, refusing to "
+            f"compile it."
+        )
+
+
 def _resume_fixup_lock_entry_struct(data, rel_path):
     """Insert the LumoLockEntry struct patch 0019 adds."""
     what = "LumoLockEntry + ParseLumoLockEntry (startup lock)"
@@ -6780,6 +6730,8 @@ def apply_lumo_resume_fixups(ctx):
             )
         data = path.read_bytes()
         original = data
+        if rel_path == _CHROME_BROWSER_MAIN_WIN_REL:
+            _resume_fixup_reject_pre_a01_lock(data, rel_path)
         for old, new, what in replacements.get(rel_path, []):
             data = _resume_fixup_replace(data, old, new, what, rel_path)
         for anchor, block, marker, before, what in \
