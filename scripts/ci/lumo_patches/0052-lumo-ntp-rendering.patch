@@ -3,15 +3,22 @@ new file mode 100644
 index 0000000..0000000
 --- /dev/null
 +++ b/chrome/browser/resources/new_tab_page/lumo_ntp_customizer.ts
-@@ -100,0 +100,389 @@
+@@ -100,0 +100,555 @@
 +// Copyright 2026 The Lumo Authors
 +// Lumo NTP customization (patch 0052, task 38): renders the
 +// customized new tab page from the lumo.ntp.config dictionary
 +// pref. Purely local: the only data sources are the native
-+// handler's pref/content replies and the DOM. Re-renders on
-+// every config reply, which is what makes the Customize panel's
-+// edits preview instantly (the panel and this page share the
-+// handler messages).
++// handler's pref/content replies and the DOM.
++//
++// Rendering is split in two (audit C-13): a full render() runs
++// only when the config or content actually changes, and a
++// one-second tick updates nothing but the clock / date text, so
++// typing in the memo or ToDo widgets is never destroyed by a
++// rebuild. Panel edits are picked up by re-fetching the config
++// on window focus and on a slow timer, and re-rendering only
++// when it changed (audit C-14). All config reads are defensive:
++// a missing section, a missing key or a wrong-typed value falls
++// back to a default instead of throwing (audit C-12).
 +
 +import './lumo_ntp_customizer.css.js';
 +
@@ -39,27 +46,99 @@ index 0000000..0000000
 +};
 +
 +let config: LumoConfig;
++let configJson = '';
 +let memoText = '';
 +let todos: Array<{text: string, done: boolean}> = [];
 +let backgroundImage = '';
 +let dragIndex = -1;
++let lumoInfoVersion = '';
++let lumoInfoRequested = false;
++let memoSaveTimer = 0;
++
++function isPlainObject(value: unknown): value is Record<string, unknown> {
++  return typeof value === 'object' && value !== null &&
++      !Array.isArray(value);
++}
++
++function section(name: string): Record<string, unknown> {
++  const value = config ? config[name as keyof LumoConfig] : undefined;
++  return isPlainObject(value) ? value : {};
++}
++
++function str(value: unknown, fallback: string = ''): string {
++  return typeof value === 'string' ? value : fallback;
++}
++
++function num(value: unknown, fallback: number = 0): number {
++  return typeof value === 'number' && Number.isFinite(value) ? value :
++                                                                fallback;
++}
++
++function bool(value: unknown): boolean {
++  return value === true;
++}
++
++function sanitizeConfig(raw: unknown): LumoConfig|null {
++  if (!isPlainObject(raw)) {
++    return null;
++  }
++  const cfg = raw as unknown as LumoConfig;
++  const shortcuts = isPlainObject(cfg.shortcuts) ? cfg.shortcuts : {};
++  const rawItems = Array.isArray(shortcuts['items']) ? shortcuts['items'] :
++                                                        [];
++  const items: ShortcutItem[] = [];
++  for (const item of rawItems) {
++    if (isPlainObject(item)) {
++      items.push({title: str(item['title']), url: str(item['url'])});
++    }
++  }
++  cfg.shortcuts = {...shortcuts, items} as LumoConfig['shortcuts'];
++  const rawWidgets = Array.isArray(cfg.widgets) ? cfg.widgets : [];
++  const widgets: WidgetConfig[] = [];
++  for (const widget of rawWidgets) {
++    if (isPlainObject(widget) && typeof widget['id'] === 'string') {
++      widgets.push({
++        id: widget['id'] as string,
++        enabled: bool(widget['enabled']),
++        order: num(widget['order']),
++        width: num(widget['width'], 320),
++      });
++    }
++  }
++  cfg.widgets = widgets;
++  return cfg;
++}
++
++function sanitizeTodos(raw: unknown): Array<{text: string, done: boolean}> {
++  if (!Array.isArray(raw)) {
++    return [];
++  }
++  const out: Array<{text: string, done: boolean}> = [];
++  for (const entry of raw) {
++    if (isPlainObject(entry) && typeof entry['text'] === 'string') {
++      out.push({text: entry['text'], done: bool(entry['done'])});
++    }
++  }
++  return out;
++}
 +
 +function hexToRgba(hex: string, opacityPercent: number): string {
-+  const n = parseInt(hex.slice(1), 16);
++  const valid = /^#[0-9a-fA-F]{6}$/.test(hex) ? hex : '#000000';
++  const n = parseInt(valid.slice(1), 16);
 +  const r = (n >> 16) & 255, g = (n >> 8) & 255, b = n & 255;
 +  return `rgba(${r}, ${g}, ${b}, ${opacityPercent / 100})`;
 +}
 +
 +function applyBackground(root: HTMLElement) {
-+  const bg = config.background;
++  const bg = section('background');
 +  root.style.backgroundImage = 'none';
-+  root.style.backgroundColor = String(bg['color']);
++  root.style.backgroundColor = str(bg['color'], '#ffffff');
 +  if (bg['mode'] === 'gradient') {
 +    root.style.backgroundImage =
-+        `linear-gradient(${Number(bg['gradientAngle'])}deg, ` +
-+        `${String(bg['color'])}, ${String(bg['color2'])})`;
++        `linear-gradient(${num(bg['gradientAngle'], 135)}deg, ` +
++        `${str(bg['color'])}, ${str(bg['color2'])})`;
 +  } else if (bg['mode'] === 'pattern') {
-+    const c = String(bg['color2']);
++    const c = str(bg['color2']);
 +    if (bg['pattern'] === 'dots') {
 +      root.style.backgroundImage =
 +          `radial-gradient(${c} 1.5px, transparent 1.6px)`;
@@ -76,63 +155,69 @@ index 0000000..0000000
 +    }
 +  } else if (bg['mode'] === 'image' && backgroundImage) {
 +    root.style.backgroundImage = `url("${backgroundImage}")`;
-+    root.style.backgroundSize = String(bg['imageFit']);
-+    root.style.backgroundPosition = String(bg['imagePosition']);
++    root.style.backgroundSize = str(bg['imageFit'], 'cover');
++    root.style.backgroundPosition = str(bg['imagePosition'], 'center');
 +    root.style.backgroundRepeat =
-+        bg['imageRepeat'] ? 'repeat' : 'no-repeat';
++        bool(bg['imageRepeat']) ? 'repeat' : 'no-repeat';
 +  }
 +  const img = root.querySelector<HTMLElement>('.lumo-bg-filter');
 +  if (img) {
 +    img.style.background = root.style.backgroundImage;
 +    img.style.filter =
-+        `brightness(${100 - Number(bg['darkness'])}%) ` +
-+        `blur(${Number(bg['blur'])}px) ` +
-+        `saturate(${Number(bg['saturation'])}%)`;
++        `brightness(${100 - num(bg['darkness'])}%) ` +
++        `blur(${num(bg['blur'])}px) ` +
++        `saturate(${num(bg['saturation'], 100)}%)`;
 +  }
 +  const overlay = root.querySelector<HTMLElement>('.lumo-bg-overlay');
 +  if (overlay) {
 +    overlay.style.background =
-+        hexToRgba(String(bg['overlayColor']),
-+                  Number(bg['overlayOpacity']));
++        hexToRgba(str(bg['overlayColor'], '#000000'),
++                  num(bg['overlayOpacity']));
 +  }
 +}
 +
 +function greetingText(): string {
-+  const g = config.greeting;
-+  if (!g['useTimeOfDay']) {
-+    return String(g['afternoon']);
++  const g = section('greeting');
++  if (!bool(g['useTimeOfDay'])) {
++    return str(g['afternoon']);
 +  }
 +  const h = new Date().getHours();
-+  const base = h < 11 ? String(g['morning']) :
-+      h < 18 ? String(g['afternoon']) : String(g['evening']);
-+  const name = String(g['name'] ?? '').trim();
++  const base = h < 11 ? str(g['morning']) :
++      h < 18 ? str(g['afternoon']) : str(g['evening']);
++  const name = str(g['name']).trim();
 +  return name ? `${base}、${name}さん` : base;
 +}
 +
-+function renderClock(el: HTMLElement) {
-+  const c = config.clock;
++// Text-only clock update: safe to run every second because it
++// never touches the DOM structure (audit C-13).
++function setClockText(el: HTMLElement) {
++  const c = section('clock');
 +  const now = new Date();
 +  let hours = now.getHours();
 +  let suffix = '';
-+  if (!c['format24h']) {
++  if (!bool(c['format24h'])) {
 +    suffix = hours < 12 ? ' AM' : ' PM';
 +    hours = hours % 12 || 12;
 +  }
 +  const pad = (v: number) => String(v).padStart(2, '0');
 +  let text = `${pad(hours)}:${pad(now.getMinutes())}`;
-+  if (c['showSeconds']) {
++  if (bool(c['showSeconds'])) {
 +    text += `:${pad(now.getSeconds())}`;
 +  }
-+  el.textContent = text + suffix;
-+  el.style.fontSize = `${Number(c['size'])}px`;
-+  el.style.fontWeight = String(c['weight']);
-+  el.style.color = String(c['color']);
-+  el.style.opacity = String(Number(c['opacity']) / 100);
-+  el.style.textAlign = String(c['align']);
-+  const dateEl = el.parentElement?.querySelector('.lumo-date');
++  // The main clock element carries the date as a child element;
++  // setting textContent would destroy it, so detach and restore
++  // it around the text update.
++  const dateEl = el.querySelector<HTMLElement>('.lumo-date');
++  if (dateEl) {
++    dateEl.remove();
++    el.textContent = text + suffix;
++    el.appendChild(dateEl);
++  } else {
++    el.textContent = text + suffix;
++  }
 +  if (dateEl instanceof HTMLElement) {
-+    dateEl.style.display = c['showDate'] ? '' : 'none';
-+    const fmt = String(c['dateFormat']);
++    dateEl.style.display = bool(c['showDate']) ? '' : 'none';
++    const fmt = str(c['dateFormat']);
 +    const weekday = now.toLocaleDateString('ja-JP', {weekday: 'long'});
 +    const md = `${now.getMonth() + 1}月${now.getDate()}日`;
 +    dateEl.textContent = fmt === 'full' ?
@@ -141,50 +226,75 @@ index 0000000..0000000
 +  }
 +}
 +
++function renderClock(el: HTMLElement) {
++  const c = section('clock');
++  setClockText(el);
++  el.style.fontSize = `${num(c['size'], 64)}px`;
++  el.style.fontWeight = String(num(c['weight'], 300));
++  el.style.color = str(c['color'], '#202124');
++  el.style.opacity = String(num(c['opacity'], 100) / 100);
++  el.style.textAlign = str(c['align'], 'center');
++}
++
++// The one-second tick: clock and date text only. Widget and
++// shortcut DOM is rebuilt exclusively by render().
++function updateClockTexts() {
++  const root = document.getElementById('lumo-ntp-root');
++  if (!root || !config) {
++    return;
++  }
++  root.querySelectorAll<HTMLElement>('.lumo-clock-main, .lumo-clock')
++      .forEach(el => setClockText(el));
++}
++
 +function renderShortcuts(el: HTMLElement) {
-+  const s = config.shortcuts;
++  const s = section('shortcuts');
++  const items = (config.shortcuts.items ?? []) as ShortcutItem[];
 +  el.style.display = 'grid';
 +  el.style.gridTemplateColumns =
-+      `repeat(${Number(s['columns'])}, ${Number(s['tileSize'])}px)`;
-+  el.style.gap = `${Number(s['gap'])}px`;
++      `repeat(${num(s['columns'], 5)}, ${num(s['tileSize'], 96)}px)`;
++  el.style.gap = `${num(s['gap'], 16)}px`;
 +  el.replaceChildren();
-+  const max = Number(s['columns']) * Number(s['rows']);
-+  s.items.slice(0, max).forEach((item, index) => {
++  const max = num(s['columns'], 5) * num(s['rows'], 2);
++  items.slice(0, max).forEach((item, index) => {
 +    const tile = document.createElement('a');
 +    tile.href = item.url;
-+    if (s['openInNewTab']) {
++    if (bool(s['openInNewTab'])) {
 +      tile.target = '_blank';
 +    }
 +    tile.draggable = true;
 +    tile.className = 'lumo-tile';
-+    tile.style.width = `${Number(s['tileSize'])}px`;
-+    tile.style.height = `${Number(s['tileSize'])}px`;
-+    tile.style.borderRadius = `${Number(s['radius'])}px`;
++    tile.style.width = `${num(s['tileSize'], 96)}px`;
++    tile.style.height = `${num(s['tileSize'], 96)}px`;
++    tile.style.borderRadius = `${num(s['radius'], 16)}px`;
 +    tile.style.background =
-+        hexToRgba(String(s['bgColor']), Number(s['bgOpacity']));
++        hexToRgba(str(s['bgColor'], '#ffffff'), num(s['bgOpacity'], 70));
 +    const favicon = document.createElement('img');
 +    // Local favicon service only (chrome://favicon), no network
 +    // fetch beyond what the browser already caches.
-+    favicon.src = `chrome://favicon/size/${Number(s['faviconSize'])}` +
++    favicon.src = `chrome://favicon/size/${num(s['faviconSize'], 32)}` +
 +        `@1x/${item.url}`;
-+    favicon.style.width = `${Number(s['faviconSize'])}px`;
-+    favicon.style.height = `${Number(s['faviconSize'])}px`;
++    favicon.style.width = `${num(s['faviconSize'], 32)}px`;
++    favicon.style.height = `${num(s['faviconSize'], 32)}px`;
 +    tile.appendChild(favicon);
-+    if (s['showLabel']) {
++    if (bool(s['showLabel'])) {
 +      const label = document.createElement('span');
 +      label.textContent = item.title;
-+      label.style.color = String(s['labelColor']);
-+      label.style.fontSize = `${Number(s['labelSize'])}px`;
++      label.style.color = str(s['labelColor'], '#202124');
++      label.style.fontSize = `${num(s['labelSize'], 12)}px`;
 +      tile.appendChild(label);
 +    }
 +    tile.addEventListener('dragstart', () => dragIndex = index);
 +    tile.addEventListener('dragover', e => e.preventDefault());
 +    tile.addEventListener('drop', e => {
 +      e.preventDefault();
-+      const items = [...s.items];
-+      const [moved] = items.splice(dragIndex, 1);
-+      items.splice(index, 0, moved!);
-+      s.items = items;
++      const next = [...items];
++      const [moved] = next.splice(dragIndex, 1);
++      if (!moved) {
++        return;
++      }
++      next.splice(index, 0, moved);
++      config.shortcuts.items = next;
 +      chrome.send('lumoNtpSetConfig', [config]);
 +      render();
 +    });
@@ -229,6 +339,15 @@ index 0000000..0000000
 +    title.textContent = 'メモ';
 +    const area = document.createElement('textarea');
 +    area.value = memoText;
++    // Save on every input (debounced) instead of only on blur,
++    // so the text survives any later re-render (audit C-13).
++    area.addEventListener('input', () => {
++      memoText = area.value;
++      window.clearTimeout(memoSaveTimer);
++      memoSaveTimer = window.setTimeout(() => {
++        chrome.send('lumoNtpSetMemo', [memoText]);
++      }, 250);
++    });
 +    area.addEventListener('change', () => {
 +      memoText = area.value;
 +      chrome.send('lumoNtpSetMemo', [memoText]);
@@ -263,9 +382,17 @@ index 0000000..0000000
 +    title.textContent = 'Lumo 情報';
 +    const body = document.createElement('div');
 +    body.className = 'lumo-info';
-+    chrome.send('lumoNtpGetLumoInfo', [(info: {version: string}) => {
-+      body.textContent = `Lumo ${info.version}`;
-+    }]);
++    if (lumoInfoVersion) {
++      body.textContent = `Lumo ${lumoInfoVersion}`;
++    } else if (!lumoInfoRequested) {
++      // Fetched once per page, never on the per-second tick
++      // (audit C-13).
++      lumoInfoRequested = true;
++      chrome.send('lumoNtpGetLumoInfo', [(info: {version: string}) => {
++        lumoInfoVersion = str(info?.version);
++        body.textContent = `Lumo ${lumoInfoVersion}`;
++      }]);
++    }
 +    card.appendChild(body);
 +  } else {
 +    // bookmarks / recently_closed / downloads / open_tabs: the
@@ -292,51 +419,51 @@ index 0000000..0000000
 +    return;
 +  }
 +  applyBackground(root);
-+  const layout = config.layout;
-+  root.style.maxWidth = `${Number(layout['maxWidth'])}px`;
-+  root.style.gap = `${Number(layout['gap'])}px`;
++  const layout = section('layout');
++  root.style.maxWidth = `${num(layout['maxWidth'], 960)}px`;
++  root.style.gap = `${num(layout['gap'], 24)}px`;
 +  root.style.fontSize =
-+      `${Number(layout['fontScale']) / 100 * 16}px`;
++      `${num(layout['fontScale'], 100) / 100 * 16}px`;
 +  root.style.justifyContent =
 +      layout['verticalAlign'] === 'top' ? 'flex-start' : 'center';
 +  root.style.setProperty(
-+      '--lumo-accent', String(config.theme['accent']));
-+  const dark = config.theme['mode'] === 'dark' ||
-+      (config.theme['mode'] === 'system' &&
++      '--lumo-accent', str(section('theme')['accent'], '#00acc1'));
++  const theme = section('theme');
++  const dark = theme['mode'] === 'dark' ||
++      (theme['mode'] === 'system' &&
 +       matchMedia('(prefers-color-scheme: dark)').matches);
 +  root.classList.toggle('lumo-dark', dark);
-+  const density = String(layout['density']);
-+  root.dataset['density'] = density;
++  root.dataset['density'] = str(layout['density'], 'standard');
 +
 +  const clockEl = root.querySelector<HTMLElement>('.lumo-clock-main');
 +  if (clockEl) {
-+    clockEl.style.display = config.clock['enabled'] ? '' : 'none';
++    clockEl.style.display = bool(section('clock')['enabled']) ? '' : 'none';
 +    renderClock(clockEl);
 +  }
 +  const greetingEl =
 +      root.querySelector<HTMLElement>('.lumo-greeting');
 +  if (greetingEl) {
 +    greetingEl.style.display =
-+        config.greeting['enabled'] ? '' : 'none';
++        bool(section('greeting')['enabled']) ? '' : 'none';
 +    greetingEl.textContent = greetingText();
 +  }
 +  const searchEl = root.querySelector<HTMLElement>('.lumo-search');
 +  if (searchEl) {
-+    const s = config.search;
-+    searchEl.style.display = s['enabled'] ? '' : 'none';
-+    searchEl.style.width = `${Number(s['width'])}px`;
-+    searchEl.style.height = `${Number(s['height'])}px`;
-+    searchEl.style.borderRadius = `${Number(s['radius'])}px`;
++    const s = section('search');
++    searchEl.style.display = bool(s['enabled']) ? '' : 'none';
++    searchEl.style.width = `${num(s['width'], 560)}px`;
++    searchEl.style.height = `${num(s['height'], 48)}px`;
++    searchEl.style.borderRadius = `${num(s['radius'], 24)}px`;
 +    searchEl.style.background = hexToRgba(
-+        '#ffffff', Number(s['bgOpacity']));
-+    searchEl.style.backdropFilter = `blur(${Number(s['blur'])}px)`;
-+    searchEl.style.alignSelf = String(s['align']) === 'center' ?
-+        'center' : String(s['align']) === 'right' ? 'flex-end' :
-+                                                    'flex-start';
++        '#ffffff', num(s['bgOpacity'], 90));
++    searchEl.style.backdropFilter = `blur(${num(s['blur'])}px)`;
++    searchEl.style.alignSelf = str(s['align'], 'center') === 'center' ?
++        'center' : str(s['align']) === 'right' ? 'flex-end' :
++                                                 'flex-start';
 +    const input =
 +        searchEl.querySelector<HTMLInputElement>('input');
 +    if (input) {
-+      input.placeholder = String(s['placeholder']);
++      input.placeholder = str(s['placeholder']);
 +    }
 +  }
 +  const shortcutsEl =
@@ -355,7 +482,7 @@ index 0000000..0000000
 +}
 +
 +function submitSearch(query: string) {
-+  const engine = String(config.search['engine']);
++  const engine = str(section('search')['engine'], 'default');
 +  if (engine === 'default' || !SEARCH_ENGINES[engine]) {
 +    // The browser's default search engine: navigate through the
 +    // omnibox-equivalent NTP search by using a plain navigation
@@ -369,6 +496,41 @@ index 0000000..0000000
 +      SEARCH_ENGINES[engine] + encodeURIComponent(query);
 +}
 +
++// Re-fetch after panel edits (audit C-14): if the stored config
++// changed, adopt it and do one full render. While the user is
++// editing the memo / ToDo widgets the refresh is skipped, so a
++// rebuild can never eat in-progress input (audit C-13).
++function refreshConfig() {
++  const active = document.activeElement;
++  if (active && (active.tagName === 'TEXTAREA' ||
++                 active.tagName === 'INPUT') &&
++      active.closest('#lumo-ntp-root')) {
++    return;
++  }
++  chrome.send('lumoNtpGetConfig', [(cfg: LumoConfig) => {
++    const sanitized = sanitizeConfig(cfg);
++    if (!sanitized) {
++      return;
++    }
++    const json = JSON.stringify(sanitized);
++    if (json === configJson) {
++      return;
++    }
++    config = sanitized;
++    configJson = json;
++    chrome.send('lumoNtpGetContent', [(content: {
++      memo: string,
++      todos: Array<{text: string, done: boolean}>,
++      backgroundImage: string,
++    }) => {
++      memoText = str(content?.memo);
++      todos = sanitizeTodos(content?.todos);
++      backgroundImage = str(content?.backgroundImage);
++      render();
++    }]);
++  }]);
++}
++
 +document.addEventListener('DOMContentLoaded', () => {
 +  const form = document.querySelector<HTMLFormElement>('.lumo-search');
 +  form?.addEventListener('submit', e => {
@@ -378,19 +540,23 @@ index 0000000..0000000
 +      submitSearch(input.value.trim());
 +    }
 +  });
-+  chrome.send('lumoNtpGetConfig', [(cfg: LumoConfig) => {
-+    config = cfg;
-+    chrome.send('lumoNtpGetContent', [(content: {
-+      memo: string,
-+      todos: Array<{text: string, done: boolean}>,
-+      backgroundImage: string,
-+    }) => {
-+      memoText = content.memo;
-+      todos = content.todos;
-+      backgroundImage = content.backgroundImage;
-+      render();
-+      setInterval(render, 1000);
-+    }]);
++  // Audit S-05: when the kLumoNtpCustomize feature is off, the
++  // Lumo root stays hidden and the standard NTP (unhidden by the
++  // lumo-ntp-disabled class in the CSS) is what the user gets.
++  chrome.send('lumoNtpGetLumoInfo', [(info: {
++    version: string,
++    ntpCustomizeEnabled?: boolean,
++  }) => {
++    lumoInfoVersion = str(info?.version);
++    lumoInfoRequested = true;
++    if (info && info.ntpCustomizeEnabled === false) {
++      document.documentElement.classList.add('lumo-ntp-disabled');
++      return;
++    }
++    refreshConfig();
++    setInterval(updateClockTexts, 1000);
++    setInterval(refreshConfig, 5000);
++    window.addEventListener('focus', refreshConfig);
 +  }]);
 +});
 diff --git a/chrome/browser/resources/new_tab_page/lumo_ntp_customizer.css b/chrome/browser/resources/new_tab_page/lumo_ntp_customizer.css
@@ -398,7 +564,7 @@ new file mode 100644
 index 0000000..0000000
 --- /dev/null
 +++ b/chrome/browser/resources/new_tab_page/lumo_ntp_customizer.css
-@@ -100,0 +100,99 @@
+@@ -100,0 +100,125 @@
 +/* Copyright 2026 The Lumo Authors
 + * Lumo NTP customization (patch 0052, task 38): flat styling for
 + * the customized new tab page. All geometry and colors come from
@@ -415,6 +581,32 @@ index 0000000..0000000
 +  margin: 0 auto;
 +  min-height: 100vh;
 +  position: relative;
++}
++
++/* Audit S-01: while the Lumo root is in use, the standard NTP
++ * app is not shown (the two would otherwise stack and duplicate
++ * the search box and shortcuts). When the kLumoNtpCustomize
++ * feature is off, the renderer adds .lumo-ntp-disabled to the
++ * document element (audit S-05) and the standard NTP returns. */
++ntp-app {
++  display: none;
++}
++
++html.lumo-ntp-disabled ntp-app {
++  display: block;
++}
++
++html.lumo-ntp-disabled #lumo-ntp-root {
++  display: none;
++}
++
++/* Audit C-17: the filter layer needs the same box as the
++ * overlay layer, otherwise it has no area and the darkness /
++ * blur / saturation filter set by applyBackground is invisible. */
++.lumo-bg-filter {
++  inset: 0;
++  pointer-events: none;
++  position: absolute;
 +}
 +
 +.lumo-bg-overlay {

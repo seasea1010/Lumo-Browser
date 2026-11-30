@@ -99,7 +99,7 @@ new file mode 100644
 index 0000000..a48b006
 --- /dev/null
 +++ b/chrome/browser/lumo/lumo_github_extension_updater.h
-@@ -100,0 +100,197 @@
+@@ -100,0 +100,212 @@
 +// Copyright 2026 seasea1010
 +// Use of this source code is governed by a BSD-style license that can be
 +// found in the LICENSE file.
@@ -107,6 +107,7 @@ index 0000000..a48b006
 +#ifndef CHROME_BROWSER_LUMO_LUMO_GITHUB_EXTENSION_UPDATER_H_
 +#define CHROME_BROWSER_LUMO_LUMO_GITHUB_EXTENSION_UPDATER_H_
 +
++#include <cstdint>
 +#include <map>
 +#include <optional>
 +#include <string>
@@ -259,6 +260,19 @@ index 0000000..a48b006
 +                        std::optional<std::string> crx_bytes,
 +                        std::string error);
 +  void FinishInstall(const std::string& extension_id, bool success);
++  // Records that an update check for |extension_id| ran just now
++  // (C-04): without this, last_check_unix was only written by
++  // SaveEntry() after a successful install, so a due entry stayed
++  // due forever and was re-checked (and re-downloaded) endlessly.
++  void RecordCheckTime(const std::string& extension_id);
++  // Watchdog for installs handed to CrxInstaller (C-05): success
++  // arrives via OnExtensionInstalled, but no installer failure
++  // callback could be confirmed against the real tree, so an
++  // install that never resolves is failed here after a timeout
++  // instead of leaving the pending entry (and the add dialog's
++  // busy state) stuck. |install_seq| identifies the attempt.
++  void OnInstallTimeout(const std::string& extension_id,
++                        uint64_t install_seq);
 +  void SaveEntry(const std::string& extension_id,
 +                 const std::string& repo,
 +                 const std::string& tag,
@@ -278,6 +292,7 @@ index 0000000..a48b006
 +                               extensions::UninstallReason reason) override;
 +
 +  raw_ptr<Profile> profile_;
++  uint64_t next_install_seq_ = 0;
 +  std::map<std::string, scoped_refptr<PendingInstall>> pending_installs_;
 +  base::RepeatingTimer check_timer_;
 +  base::ScopedObservation<extensions::ExtensionRegistry,
@@ -302,7 +317,7 @@ new file mode 100644
 index 0000000..a48b007
 --- /dev/null
 +++ b/chrome/browser/lumo/lumo_github_extension_updater.cc
-@@ -100,0 +100,811 @@
+@@ -100,0 +100,894 @@
 +// Copyright 2026 seasea1010
 +// Use of this source code is governed by a BSD-style license that can be
 +// found in the LICENSE file.
@@ -332,6 +347,7 @@ index 0000000..a48b007
 +#include "base/time/time.h"
 +#include "base/version.h"
 +#include "chrome/browser/browser_process.h"
++#include "chrome/browser/lumo/lumo_debug_log.h"
 +#include "chrome/browser/net/system_network_context_manager.h"
 +#include "chrome/browser/notifications/notification_display_service.h"
 +#include "chrome/browser/notifications/notification_display_service_factory.h"
@@ -689,6 +705,7 @@ index 0000000..a48b007
 +  std::string asset;
 +  int interval_hours = kIntervalDefaultHours;
 +  bool is_update = false;
++  uint64_t install_seq = 0;
 +  AddCallback add_callback;
 +
 + private:
@@ -874,9 +891,10 @@ index 0000000..a48b007
 +                  installed ? installed->VersionString() : "";
 +              if (current.empty() ||
 +                  !IsNewerVersion(verification.version, current)) {
++                // C-04: "not newer" is the expected outcome of a
++                // check that found nothing to do, not a failure:
++                // finish quietly, without a failure notification.
 +                self->FinishInstall(pending->extension_id, false);
-+                self->NotifyUser(pending->extension_id, false,
-+                                 "not newer than the installed version");
 +                return;
 +              }
 +            }
@@ -886,9 +904,24 @@ index 0000000..a48b007
 +            // before anything is applied.
 +            scoped_refptr<extensions::CrxInstaller> installer(
 +                extensions::CrxInstaller::CreateSilent(self->profile_));
++            pending->install_seq = ++self->next_install_seq_;
 +            self->pending_installs_[pending->extension_id] = pending;
 +            installer->InstallCrxFile(extensions::CRXFileInfo(
 +                verification.crx_path, crx_file::VerifierFormat::CRX3));
++            // C-05 safety net: success is observed through
++            // OnExtensionInstalled, but no CrxInstaller failure
++            // callback could be confirmed against the real tree, so
++            // a failed install would otherwise never resolve this
++            // pending entry and the add dialog would stay busy
++            // forever. If nothing has resolved it in two minutes,
++            // OnInstallTimeout fails it and releases the callback.
++            base::SequencedTaskRunner::GetCurrentDefault()
++                ->PostDelayedTask(
++                    FROM_HERE,
++                    base::BindOnce(
++                        &LumoGithubExtensionUpdater::OnInstallTimeout,
++                        self, pending->extension_id, pending->install_seq),
++                    base::Minutes(2));
 +          },
 +          pending, weak_factory_.GetWeakPtr()));
 +}
@@ -897,6 +930,39 @@ index 0000000..a48b007
 +    const std::string& extension_id,
 +    bool success) {
 +  pending_installs_.erase(extension_id);
++}
++
++void LumoGithubExtensionUpdater::OnInstallTimeout(
++    const std::string& extension_id,
++    uint64_t install_seq) {
++  auto it = pending_installs_.find(extension_id);
++  if (it == pending_installs_.end() ||
++      it->second->install_seq != install_seq) {
++    return;  // Already resolved (installed, or superseded).
++  }
++  scoped_refptr<PendingInstall> pending = it->second;
++  pending_installs_.erase(it);
++  if (pending->add_callback) {
++    std::move(pending->add_callback)
++        .Run(false, "the installer did not report a result");
++  } else {
++    NotifyUser(extension_id, /*updated=*/false,
++               "the installer did not report a result");
++  }
++}
++
++void LumoGithubExtensionUpdater::RecordCheckTime(
++    const std::string& extension_id) {
++  PrefService* prefs = profile_->GetPrefs();
++  base::DictValue entries =
++      prefs->GetDict(prefs::kLumoGithubExtensions).Clone();
++  base::DictValue* entry = entries.FindDict(extension_id);
++  if (!entry) {
++    return;
++  }
++  entry->Set("last_check_unix",
++             base::Time::Now().InSecondsFSinceUnixEpoch());
++  prefs->SetDict(prefs::kLumoGithubExtensions, std::move(entries));
 +}
 +
 +void LumoGithubExtensionUpdater::OnExtensionInstalled(
@@ -956,6 +1022,13 @@ index 0000000..a48b007
 +void LumoGithubExtensionUpdater::SetUpdateInterval(
 +    const std::string& extension_id,
 +    int interval_hours) {
++  // C-06: only the intervals the UI offers are accepted; anything
++  // else is ignored instead of being stored verbatim.
++  if (interval_hours != kIntervalStartupOnly && interval_hours != 6 &&
++      interval_hours != 12 && interval_hours != kIntervalDefaultHours &&
++      interval_hours != 72 && interval_hours != 168) {
++    return;
++  }
 +  PrefService* prefs = profile_->GetPrefs();
 +  base::DictValue entries =
 +      prefs->GetDict(prefs::kLumoGithubExtensions).Clone();
@@ -1014,6 +1087,11 @@ index 0000000..a48b007
 +    if (!startup && !IsCheckDue(interval, last_check, now)) {
 +      continue;
 +    }
++    // C-04: stamp the check before fetching, so the interval is
++    // measured from this check (previously last_check_unix was
++    // only written after a successful install, leaving every due
++    // entry permanently due).
++    RecordCheckTime(id);
 +    FetchLatestRelease(
 +        *repo, base::BindOnce(&LumoGithubExtensionUpdater::OnReleaseForUpdate,
 +                              weak_factory_.GetWeakPtr(), id));
@@ -1025,7 +1103,11 @@ index 0000000..a48b007
 +    std::optional<ReleaseInfo> release,
 +    std::string error) {
 +  if (!release) {
-+    NotifyUser(extension_id, /*updated=*/false, error);
++    // C-04: a background check that could not fetch (offline,
++    // rate-limited, ...) is not an install failure; log it instead
++    // of notifying the user on every startup / timer tick.
++    LOG(WARNING) << "Lumo GitHub extension update check failed for "
++                 << extension_id << ": " << error;
 +    return;
 +  }
 +  const base::DictValue& entries =
@@ -1037,6 +1119,12 @@ index 0000000..a48b007
 +  const std::string* asset_name = entry->FindString("asset");
 +  const std::string* repo = entry->FindString("repo");
 +  if (!asset_name || !repo) {
++    return;
++  }
++  // C-04: the registered tag already is the latest release's tag,
++  // so there is nothing to download or install; end quietly.
++  const std::string* stored_tag = entry->FindString("tag");
++  if (stored_tag && *stored_tag == release->tag) {
 +    return;
 +  }
 +  const ReleaseAsset* chosen = nullptr;
@@ -1102,15 +1190,25 @@ index 0000000..a48b007
 +}
 +
 +void StartForLoadedProfiles() {
++  lumo::debug::RecordMilestone("github-ext",
++                               lumo::debug::MilestonePhase::kStarted);
 +  ProfileManager* manager = g_browser_process->profile_manager();
 +  if (!manager) {
++    lumo::debug::RecordMilestone(
++        "github-ext", lumo::debug::MilestonePhase::kFailed,
++        "no profile manager");
 +    return;
 +  }
++  int started_for = 0;
 +  for (Profile* profile : manager->GetLoadedProfiles()) {
 +    if (profile && !profile->IsOffTheRecord()) {
 +      UpdaterFactory::GetForProfile(profile);
++      ++started_for;
 +    }
 +  }
++  lumo::debug::RecordMilestone(
++      "github-ext", lumo::debug::MilestonePhase::kSucceeded,
++      base::NumberToString(started_for) + " profile(s)");
 +}
 +
 +}  // namespace lumo::github_updater
@@ -1180,7 +1278,7 @@ new file mode 100644
 index 0000000..a48b009
 --- /dev/null
 +++ b/chrome/browser/ui/webui/extensions/lumo_github_extensions_handler.cc
-@@ -0,0 +1,130 @@
+@@ -0,0 +1,131 @@
 +// Copyright 2026 seasea1010
 +// Use of this source code is governed by a BSD-style license that can be
 +// found in the LICENSE file.
@@ -1292,6 +1390,7 @@ index 0000000..a48b009
 +
 +void LumoGithubExtensionsHandler::HandleSetUpdateInterval(
 +    const base::ListValue& args) {
++  AllowJavascript();
 +  const std::string& extension_id = args[0].GetString();
 +  const int interval_hours = args[1].GetInt();
 +  lumo::github_updater::GetForProfile(profile_)->SetUpdateInterval(

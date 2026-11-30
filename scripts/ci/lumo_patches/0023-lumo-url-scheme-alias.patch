@@ -40,7 +40,7 @@ diff --git a/chrome/browser/thorium_url_utils.cc b/chrome/browser/thorium_url_ut
 index 08b14d3..d76abdd 100644
 --- a/chrome/browser/thorium_url_utils.cc
 +++ b/chrome/browser/thorium_url_utils.cc
-@@ -13,7 +13,8 @@
+@@ -13,11 +13,20 @@
  namespace thorium {
  
  GURL CanonicalizeInternalURL(const GURL& url) {
@@ -50,6 +50,19 @@ index 08b14d3..d76abdd 100644
      return url;
    }
  
+   GURL::Replacements replacements;
+   replacements.SetSchemeStr(content::kChromeUIScheme);
++  // Lumo (patch 0023, task 45): "ver" is an alias for the version
++  // page: lumo://ver canonicalizes to chrome://version (and is
++  // displayed back as lumo://version). This only runs for the
++  // thorium:// and lumo:// schemes -- chrome://ver is untouched
++  // because chrome:// URLs return early above.
++  if (url.host() == "ver") {
++    replacements.SetHostStr("version");
++  }
+   return url.ReplaceComponents(replacements);
+ }
+
 diff --git a/chrome/browser/thorium_url_utils.h b/chrome/browser/thorium_url_utils.h
 index 4a85849..7dbc7cb 100644
 --- a/chrome/browser/thorium_url_utils.h
@@ -62,7 +75,7 @@ index 4a85849..7dbc7cb 100644
 -// scheme. All URL components other than the scheme are preserved.
 +// Converts the user-facing `thorium://` and `lumo://` aliases to the
 +// canonical `chrome://` scheme. All URL components other than the scheme
-+// are preserved.
++// are preserved, except that host "ver" is rewritten to "version".
  GURL CanonicalizeInternalURL(const GURL& url);
  
  // Canonicalizes the internal URL alias before Chromium's normal browser URL
@@ -133,7 +146,7 @@ index 887085a..a36cf4e 100644
      std::string url(canonicalize_internal_scheme ? kChromeUIScheme : scheme);
      url.append(url::kStandardSchemeSeparator);
  
-@@ -751,7 +754,11 @@ bool IsEquivalentScheme(const std::string& scheme1,
+@@ -751,7 +754,13 @@ bool IsEquivalentScheme(const std::string& scheme1,
           (scheme1 == kThoriumUIScheme && scheme2 == url::kAboutScheme) ||
           (scheme1 == url::kAboutScheme && scheme2 == kThoriumUIScheme) ||
           (scheme1 == kThoriumUIScheme && scheme2 == kChromeUIScheme) ||
@@ -142,7 +155,9 @@ index 887085a..a36cf4e 100644
 +         (scheme1 == kLumoUIScheme && scheme2 == url::kAboutScheme) ||
 +         (scheme1 == url::kAboutScheme && scheme2 == kLumoUIScheme) ||
 +         (scheme1 == kLumoUIScheme && scheme2 == kChromeUIScheme) ||
-+         (scheme1 == kChromeUIScheme && scheme2 == kLumoUIScheme);
++         (scheme1 == kChromeUIScheme && scheme2 == kLumoUIScheme) ||
++         (scheme1 == kLumoUIScheme && scheme2 == kThoriumUIScheme) ||
++         (scheme1 == kThoriumUIScheme && scheme2 == kLumoUIScheme);
  }
  
  }  // namespace url_formatter

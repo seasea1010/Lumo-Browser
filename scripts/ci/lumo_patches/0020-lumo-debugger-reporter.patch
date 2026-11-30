@@ -99,11 +99,12 @@ new file mode 100644
 index 0000000..85d95d0
 --- /dev/null
 +++ b/chrome/browser/lumo/lumo_debugger_reporter.cc
-@@ -0,0 +1,421 @@
+@@ -0,0 +1,450 @@
 +// Copyright 2026 seasea1010
 +// Use of this source code is governed by a BSD-style license that can be
 +// found in the LICENSE file.
 +
++#include "chrome/browser/lumo/lumo_debug_log.h"
 +#include "chrome/browser/lumo/lumo_debugger_reporter.h"
 +
 +#include <map>
@@ -234,7 +235,7 @@ index 0000000..85d95d0
 +          sender: "Lumo Debugger Reporter"
 +          description:
 +            "Sends opt-in diagnostic events (startup, tab list, "
-+            "relaunch, shutdown) as JSON to the Lumo debugger app "
++            "relaunch, shutdown, milestone) as JSON to the debugger app "
 +            "running on the user's own machine. Only sent in "
 +            "sessions the debugger app itself launched with "
 +            "--lumo-debugger-endpoint; a normally launched browser "
@@ -460,7 +461,15 @@ index 0000000..85d95d0
 +}  // namespace
 +
 +void StartSession() {
++  // Lumo (patch 0054): the reporter's own init milestones go to
++  // the shared debug log whether or not this session reports to
++  // the debugger app, so a normal launch leaves the same trail.
++  lumo::debug::RecordMilestone("debugger-reporter",
++                               lumo::debug::MilestonePhase::kStarted);
 +  if (!IsEnabled()) {
++    lumo::debug::RecordMilestone(
++        "debugger-reporter", lumo::debug::MilestonePhase::kSucceeded,
++        "no endpoint (normal launch)");
 +    return;
 +  }
 +  base::DictValue payload;
@@ -495,6 +504,9 @@ index 0000000..85d95d0
 +  PostJson(std::move(payload));
 +
 +  GetSessionReporter()->Start();
++  lumo::debug::RecordMilestone("debugger-reporter",
++                               lumo::debug::MilestonePhase::kSucceeded);
++  ReportMilestone("debugger-reporter", "succeeded", "startup");
 +}
 +
 +void ReportRelaunch(const base::FilePath& target_exe,
@@ -509,6 +521,8 @@ index 0000000..85d95d0
 +  payload.Set("used_fallback", used_fallback);
 +  payload.Set("success", success);
 +  PostJson(std::move(payload));
++  ReportMilestone("relaunch", success ? "succeeded" : "failed",
++                  target_exe.AsUTF8Unsafe());
 +}
 +
 +void ReportShutdown() {
@@ -518,6 +532,21 @@ index 0000000..85d95d0
 +  base::DictValue payload;
 +  payload.Set("type", "shutdown");
 +  PostJson(std::move(payload));
++  ReportMilestone("browser", "succeeded", "shutdown");
++}
++
++void ReportMilestone(const std::string& feature,
++                     const std::string& phase,
++                     const std::string& detail) {
++  if (!IsEnabled()) {
++    return;
++  }
++  base::DictValue payload;
++  payload.Set("type", "milestone");
++  payload.Set("feature", feature);
++  payload.Set("phase", phase);
++  payload.Set("detail", detail);
++  PostJson(std::move(payload));
 +}
 +
 +}  // namespace lumo::debugger
@@ -526,13 +555,15 @@ new file mode 100644
 index 0000000..93ce49e
 --- /dev/null
 +++ b/chrome/browser/lumo/lumo_debugger_reporter.h
-@@ -0,0 +1,51 @@
+@@ -0,0 +1,64 @@
 +// Copyright 2026 seasea1010
 +// Use of this source code is governed by a BSD-style license that can be
 +// found in the LICENSE file.
 +
 +#ifndef CHROME_BROWSER_LUMO_LUMO_DEBUGGER_REPORTER_H_
 +#define CHROME_BROWSER_LUMO_LUMO_DEBUGGER_REPORTER_H_
++
++#include <string>
 +
 +namespace base {
 +class FilePath;
@@ -574,6 +605,17 @@ index 0000000..93ce49e
 +// forget: this late in shutdown the network stack may already be
 +// going away, so delivery is best effort. No-op when disabled.
 +void ReportShutdown();
++
++// Sends a "milestone" event mirroring a milestone recorded in
++// the Lumo debug log (patch 0054): |feature| names the feature,
++// |phase| is "started", "succeeded", or "failed", and |detail|
++// is an optional free-form note. Additive only: receivers that
++// predate patch 0054 simply see one more event type alongside
++// "startup", "tabs", "relaunch", and "shutdown", and the
++// existing event shapes are unchanged. No-op when disabled.
++void ReportMilestone(const std::string& feature,
++                     const std::string& phase,
++                     const std::string& detail);
 +
 +}  // namespace lumo::debugger
 +

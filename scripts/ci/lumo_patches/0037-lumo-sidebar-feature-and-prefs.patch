@@ -2,7 +2,7 @@ diff --git a/chrome/app/generated_resources.grd b/chrome/app/generated_resources
 index 977eb64..68503a9 100644
 --- a/chrome/app/generated_resources.grd
 +++ b/chrome/app/generated_resources.grd
-@@ -100,6 +100,33 @@
+@@ -100,6 +100,48 @@
      <message name="IDS_CHROMELABS_LUMO_DOUBLE_CLICK_CLOSE_TAB_DESCRIPTION" desc="Description of the Lumo Labs experiment shown in the Labs bubble.">
        タブをダブルクリックして閉じられるようにします（中クリックでも閉じられます）。有効にすると、タブのダブルクリックでそのタブを閉じます（Lumo パッチ 0035）。
      </message>
@@ -11,6 +11,21 @@ index 977eb64..68503a9 100644
 +    </message>
 +    <message name="IDS_CHROMELABS_LUMO_SIDEBAR_DESCRIPTION" desc="Description of the Lumo Labs experiment shown in the Labs bubble.">
 +      左端に縦アイコンバーを表示し、サイドパネルを左側に開きます。ブックマーク・履歴・リーディングリストに加え、任意のサイトをパネルで開くウェブパネルが使えます（Lumo パッチ 0037・0038）。
++    </message>
++    <message name="IDS_LUMO_SIDEBAR_ADD_WEB_PANEL" desc="Tooltip of the Lumo sidebar bar button that starts adding a new web panel.">
++      ウェブパネルを追加
++    </message>
++    <message name="IDS_LUMO_SIDEBAR_WEB_PANEL_URL_HINT" desc="Placeholder of the URL field at the top of the Lumo sidebar web panel.">
++      開きたいサイトの URL を入力して Enter
++    </message>
++    <message name="IDS_LUMO_SIDEBAR_WEB_PANEL_EMPTY_PROMPT" desc="Empty-state text of the Lumo sidebar web panel, shown while no URL is set.">
++      URL が設定されていません。上の欄に URL を入力して Enter を押すと、そのサイトをこのパネルで開きます。
++    </message>
++    <message name="IDS_LUMO_SIDEBAR_ADD_PANEL" desc="Button in the Lumo sidebar web panel header that saves the current URL as a sidebar web panel preset.">
++      パネルに追加
++    </message>
++    <message name="IDS_LUMO_SIDEBAR_REMOVE_PANEL" desc="Button in the Lumo sidebar web panel header that removes the current URL from the sidebar web panel presets.">
++      パネルを削除
 +    </message>
 +    <message name="IDS_LUMO_SIDEBAR_WEB_PANEL_TITLE" desc="Title of the Lumo sidebar web panel, which shows an arbitrary web page inside the side panel.">
 +      ウェブパネル

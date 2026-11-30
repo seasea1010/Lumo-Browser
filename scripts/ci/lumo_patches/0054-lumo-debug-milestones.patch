@@ -1,0 +1,362 @@
+diff --git a/chrome/browser/BUILD.gn b/chrome/browser/BUILD.gn
+index a90742b..b000054
+--- a/chrome/browser/BUILD.gn
++++ b/chrome/browser/BUILD.gn
+@@ -854,6 +854,8 @@
+     "global_features.cc",
+     "icon_manager.cc",
+     "intranet_redirect_detector.cc",
++    "lumo/lumo_debug_log.cc",
++    "lumo/lumo_debug_log.h",
+     "lumo/lumo_debugger_reporter.cc",
+     "lumo/lumo_debugger_reporter.h",
+     "lumo/lumo_launch_notify.cc",
+diff --git a/chrome/browser/chrome_browser_main.cc b/chrome/browser/chrome_browser_main.cc
+index e8d7d43..b000054
+--- a/chrome/browser/chrome_browser_main.cc
++++ b/chrome/browser/chrome_browser_main.cc
+@@ -44,6 +44,7 @@
+ #include "chrome/browser/language/url_language_histogram_factory.h"
+ #include "chrome/browser/lifetime/browser_shutdown.h"
+ #include "chrome/browser/lumo/lumo_launch_notify.h"
++#include "chrome/browser/lumo/lumo_debug_log.h"
+ #include "chrome/browser/lumo/lumo_debugger_reporter.h"
+ #include "chrome/browser/lumo/lumo_github_extension_updater.h"
+ #include "chrome/browser/media/router/chrome_media_router_factory.h"
+@@ -1758,6 +1759,14 @@
+   // Lumo (patch 0048, task 36): create the GitHub extension
+   // updater for every loaded profile so its startup check runs.
+   // No-op for profiles with no registered repositories.
+   lumo::github_updater::StartForLoadedProfiles();
+ 
++  // Lumo (patch 0054): the milestone every startup reaches
++  // when browser start has completed; if a later startup step
++  // crashes, lumo-debug.log and the crash keys show that the
++  // browser got at least this far.
++  lumo::debug::RecordMilestone(
++      "browser-start", lumo::debug::MilestonePhase::kSucceeded,
++      "PostBrowserStart");
++
+   browser_process_->browser_policy_connector()->OnBrowserStarted();
+diff --git a/chrome/browser/lumo/lumo_debug_log.cc b/chrome/browser/lumo/lumo_debug_log.cc
+new file mode 100644
+index 0000000..0000000
+--- /dev/null
++++ b/chrome/browser/lumo/lumo_debug_log.cc
+@@ -0,0 +1,233 @@
++// Copyright 2026 seasea1010
++// Use of this source code is governed by a BSD-style license that can be
++// found in the LICENSE file.
++
++#include "chrome/browser/lumo/lumo_debug_log.h"
++
++#include <algorithm>
++#include <cstdint>
++#include <optional>
++#include <utility>
++
++#include "base/debug/crash_logging.h"
++#include "base/files/file_path.h"
++#include "base/files/file_util.h"
++#include "base/no_destructor.h"
++#include "base/path_service.h"
++#include "base/strings/string_number_conversions.h"
++#include "base/strings/string_util.h"
++#include "base/strings/stringprintf.h"
++#include "base/synchronization/lock.h"
++#include "base/time/time.h"
++#include "chrome/common/chrome_paths.h"
++
++// Lumo (patch 0025): the embedded Lumo build number. stage.py
++// generates this header from the CI run number during setup; it
++// is deliberately not part of the source tree, and a tree without
++// it builds with build number 0 ("unknown").
++#if __has_include("chrome/browser/lumo/lumo_build_config.h")
++#include "chrome/browser/lumo/lumo_build_config.h"
++#define LUMO_DEBUG_LOG_BUILD_CONFIG_GENERATED 1
++#endif  // __has_include("chrome/browser/lumo/lumo_build_config.h")
++
++namespace lumo::debug {
++
++namespace {
++
++// The log rotates once it passes this size: the current file is
++// moved to lumo-debug.log.old (replacing any older generation)
++// and a fresh file is started. Two generations of at most this
++// size each bound the total footprint.
++constexpr int64_t kMaxLogBytes = 256 * 1024;
++
++// Field caps that keep one milestone to one short line and keep
++// the crash key values inside their allocated sizes.
++constexpr size_t kMaxFeatureChars = 48;
++constexpr size_t kMaxDetailChars = 384;
++
++int EmbeddedBuildNumber() {
++#if defined(LUMO_DEBUG_LOG_BUILD_CONFIG_GENERATED)
++  return kBuildNumber;
++#else
++  return 0;
++#endif
++}
++
++const char* PhaseName(MilestonePhase phase) {
++  switch (phase) {
++    case MilestonePhase::kStarted:
++      return "started";
++    case MilestonePhase::kSucceeded:
++      return "succeeded";
++    case MilestonePhase::kFailed:
++      return "failed";
++  }
++  return "unknown";
++}
++
++// Flattens line breaks and tabs to spaces and truncates to
++// |max_chars|, so a milestone is always exactly one log line.
++std::string Sanitize(std::string_view text, size_t max_chars) {
++  std::string out;
++  out.reserve(std::min(text.size(), max_chars));
++  for (char c : text) {
++    if (out.size() >= max_chars) {
++      break;
++    }
++    out += (c == '\n' || c == '\r' || c == '\t') ? ' ' : c;
++  }
++  return out;
++}
++
++base::Lock& GetLock() {
++  static base::NoDestructor<base::Lock> lock;
++  return *lock;
++}
++
++// The "<feature> <phase> <detail>" summary of the newest
++// milestone recorded by this process. Guarded by GetLock().
++std::string& LastMilestoneCache() {
++  static base::NoDestructor<std::string> cache;
++  return *cache;
++}
++
++// Resolves the log path, or nullopt when the user data directory
++// is not registered yet (very early startup; see the header).
++std::optional<base::FilePath> LogPath() {
++  base::FilePath user_data_dir;
++  if (!base::PathService::Get(chrome::DIR_USER_DATA, &user_data_dir)) {
++    return std::nullopt;
++  }
++  return user_data_dir.Append(
++      base::FilePath::FromUTF8Unsafe(kDebugLogFileName));
++}
++
++// Mirrors the build number and the newest milestone into Crashpad
++// crash keys, using the same base::debug API the browser already
++// uses (e.g. for content-settings crash keys). The keys are
++// allocated once; setting a value is cheap and safe from any
++// thread, and a crash after this point carries both values in
++// its dump. The milestone value is the short summary form, which
++// fits the Size64 allocation.
++void UpdateCrashKeys(const std::string& summary) {
++  static auto* const build_key = ::base::debug::AllocateCrashKeyString(
++      "lumo-build", ::base::debug::CrashKeySize::Size32);
++  static auto* const milestone_key =
++      ::base::debug::AllocateCrashKeyString(
++          "lumo-last-milestone", ::base::debug::CrashKeySize::Size64);
++  ::base::debug::SetCrashKeyString(
++      build_key, base::NumberToString(EmbeddedBuildNumber()));
++  ::base::debug::SetCrashKeyString(milestone_key, summary);
++}
++
++// Formats one log line with a local timestamp:
++// "2026-11-30 16:03:05.123 [feature] phase detail\n".
++std::string FormatLine(const std::string& feature,
++                       MilestonePhase phase,
++                       const std::string& detail) {
++  base::Time::Exploded exploded;
++  base::Time::Now().LocalExplode(&exploded);
++  std::string line = base::StringPrintf(
++      "%04d-%02d-%02d %02d:%02d:%02d.%03d [%s] %s",
++      exploded.year, exploded.month, exploded.day_of_month,
++      exploded.hour, exploded.minute, exploded.second,
++      exploded.millisecond, feature.c_str(), PhaseName(phase));
++  if (!detail.empty()) {
++    line += ' ';
++    line += detail;
++  }
++  line += '\n';
++  return line;
++}
++
++// Appends |line| to the log at |path|, rotating first when the
++// file has grown past kMaxLogBytes. The parent directory is
++// created when missing (the user data directory may not exist
++// yet on a first run). Every failure is ignored by design.
++void AppendLine(const base::FilePath& path, const std::string& line) {
++  int64_t size = 0;
++  if (base::GetFileSize(path, &size) && size > kMaxLogBytes) {
++    base::Move(path, path.AddExtension("old"));
++  }
++  base::CreateDirectory(path.DirName());
++  base::AppendToFile(path, line);
++}
++
++}  // namespace
++
++void RecordMilestone(std::string_view feature,
++                     MilestonePhase phase,
++                     std::string_view detail) {
++  const std::string feature_text = Sanitize(feature, kMaxFeatureChars);
++  const std::string detail_text = Sanitize(detail, kMaxDetailChars);
++  if (feature_text.empty()) {
++    return;
++  }
++  std::string summary = feature_text + ' ' + PhaseName(phase);
++  if (!detail_text.empty()) {
++    summary += ' ';
++    summary += detail_text;
++  }
++  const std::string line = FormatLine(feature_text, phase, detail_text);
++  base::AutoLock auto_lock(GetLock());
++  LastMilestoneCache() = summary;
++  UpdateCrashKeys(summary);
++  if (const std::optional<base::FilePath> path = LogPath()) {
++    AppendLine(*path, line);
++  }
++}
++
++std::string LastMilestone() {
++  {
++    base::AutoLock auto_lock(GetLock());
++    if (!LastMilestoneCache().empty()) {
++      return LastMilestoneCache();
++    }
++  }
++  const std::vector<std::string> lines = ReadRecentDebugLogLines(1);
++  if (lines.empty()) {
++    return std::string();
++  }
++  // Rebuild the summary form RecordMilestone caches
++  // ("<feature> <phase> <detail>") from the log line's
++  // "[<feature>] <phase> <detail>" tail.
++  const std::string& last = lines.front();
++  const size_t open = last.find('[');
++  const size_t close =
++      open == std::string::npos ? open : last.find("] ", open);
++  if (open == std::string::npos || close == std::string::npos) {
++    return last;
++  }
++  return last.substr(open + 1, close - open - 1) + ' ' +
++         last.substr(close + 2);
++}
++
++std::vector<std::string> ReadRecentDebugLogLines(int max_lines) {
++  std::vector<std::string> out;
++  if (max_lines <= 0) {
++    return out;
++  }
++  const std::optional<base::FilePath> path = LogPath();
++  if (!path) {
++    return out;
++  }
++  std::string contents;
++  if (!base::ReadFileToString(*path, &contents) || contents.empty()) {
++    return out;
++  }
++  const std::vector<std::string> lines = base::SplitString(
++      contents, "\n", base::TRIM_WHITESPACE, base::SPLIT_WANT_NONEMPTY);
++  const size_t wanted =
++      std::min(lines.size(), static_cast<size_t>(max_lines));
++  out.reserve(wanted);
++  for (size_t i = lines.size() - wanted; i < lines.size(); ++i) {
++    std::string line = lines[i];
++    if (!line.empty() && line.back() == '\r') {
++      line.pop_back();
++    }
++    out.push_back(std::move(line));
++  }
++  return out;
++}
++
++}  // namespace lumo::debug
+diff --git a/chrome/browser/lumo/lumo_debug_log.h b/chrome/browser/lumo/lumo_debug_log.h
+new file mode 100644
+index 0000000..0000000
+--- /dev/null
++++ b/chrome/browser/lumo/lumo_debug_log.h
+@@ -0,0 +1,77 @@
++// Copyright 2026 seasea1010
++// Use of this source code is governed by a BSD-style license that can be
++// found in the LICENSE file.
++
++#ifndef CHROME_BROWSER_LUMO_LUMO_DEBUG_LOG_H_
++#define CHROME_BROWSER_LUMO_LUMO_DEBUG_LOG_H_
++
++#include <string>
++#include <string_view>
++#include <vector>
++
++namespace lumo::debug {
++
++// Lumo (patch 0054): a tiny milestone log shared by Lumo features,
++// written after the 2026-11-30 startup-crash investigation showed
++// that finding "how far did startup get?" from outside the process
++// took far too long. Each milestone is one timestamped line in
++// lumo-debug.log, directly under the user data directory:
++//
++//   2026-11-30 16:03:05.123 [browser-start] succeeded PostBrowserStart
++//
++// The same milestone is mirrored into the in-process "last
++// milestone" cache and into two Crashpad crash keys (lumo-build,
++// lumo-last-milestone), so a crash dump names the build and the
++// last step reached before the crash. The Lumo Monitor page
++// (patch 0022) shows the last milestone and the log tail.
++//
++// Every function here is best effort and never fails the caller:
++// a milestone must never be able to take the browser down, so all
++// file errors are swallowed.
++
++// File name of the milestone log, directly under the user data
++// directory. The previous generation is kept next to it as
++// lumo-debug.log.old after a rotation.
++inline constexpr char kDebugLogFileName[] = "lumo-debug.log";
++
++// The stage a milestone reports.
++enum class MilestonePhase {
++  kStarted,
++  kSucceeded,
++  kFailed,
++};
++
++// Records one milestone for |feature| (a short stable name such as
++// "browser-start" or "debugger-reporter") at |phase|, with an
++// optional free-form |detail|. The line is appended synchronously:
++// milestones are rare (startup steps, feature init), and writing
++// through immediately is what makes the log trustworthy when the
++// very next step crashes. Newlines in the inputs are flattened and
++// the detail is truncated, so the log stays one line per milestone.
++//
++// Very early calls: before the user data directory has been
++// registered with PathService (chrome::DIR_USER_DATA does not
++// resolve), the file append is skipped for that call only; the
++// in-memory cache and the crash keys are still updated, and the
++// first milestone recorded after registration lands in the file
++// as usual. Nothing is queued, so a pre-registration milestone
++// appears in the file only if a later milestone repeats it.
++void RecordMilestone(std::string_view feature,
++                     MilestonePhase phase,
++                     std::string_view detail = {});
++
++// The most recent milestone as "<feature> <phase> <detail>"
++// (detail omitted when empty), from the in-memory cache, or, when
++// this process has recorded none yet, parsed from the last line
++// of the log file. Empty when no milestone exists anywhere.
++std::string LastMilestone();
++
++// The last |max_lines| lines of lumo-debug.log, oldest first,
++// without line terminators. Empty when the log does not exist or
++// cannot be read; a corrupt or partial last line is returned
++// as-is rather than treated as an error.
++std::vector<std::string> ReadRecentDebugLogLines(int max_lines);
++
++}  // namespace lumo::debug
++
++#endif  // CHROME_BROWSER_LUMO_LUMO_DEBUG_LOG_H_

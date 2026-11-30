@@ -2,7 +2,7 @@ diff --git a/chrome/app/settings_strings.grdp b/chrome/app/settings_strings.grdp
 index 0ef216a..6eb8af7 100644
 --- a/chrome/app/settings_strings.grdp
 +++ b/chrome/app/settings_strings.grdp
-@@ -4559,4 +4559,46 @@
+@@ -4559,4 +4559,52 @@
    <message name="IDS_SETTINGS_DICTATION_SHORTCUT_CLEAR_LABEL" translateable="false" desc="Accessibility label for the clear keyboard shortcut button icon.">
      Clear keyboard shortcut
    </message>
@@ -45,6 +45,12 @@ index 0ef216a..6eb8af7 100644
 +    <message name="IDS_SETTINGS_LUMO_MONITOR_CRASH_LABEL" desc="Label for the recent crash reports on the Lumo Monitor settings page (Lumo patch 0022)">
 +      最近のクラッシュ
 +    </message>
++    <message name="IDS_SETTINGS_LUMO_MONITOR_MILESTONE_LABEL" desc="Label for the last debug milestone on the Lumo Monitor settings page (Lumo patch 0022, #57)">
++      最後のマイルストーン
++    </message>
++    <message name="IDS_SETTINGS_LUMO_MONITOR_DEBUG_LOG_LABEL" desc="Label for the debug log tail on the Lumo Monitor settings page (Lumo patch 0022, #57)">
++      デバッグログ（末尾）
++    </message>
 +    <message name="IDS_SETTINGS_LUMO_MONITOR_REFRESH" desc="Refresh button on the Lumo Monitor settings page (Lumo patch 0022)">
 +      更新
 +    </message>
@@ -76,7 +82,7 @@ new file mode 100644
 index 0000000..4267d3c
 --- /dev/null
 +++ b/chrome/browser/resources/settings/lumo_monitor_page/lumo_monitor_browser_proxy.ts
-@@ -0,0 +1,59 @@
+@@ -0,0 +1,61 @@
 +// Copyright 2026 seasea1010
 +// Use of this source code is governed by a BSD-style license that can be
 +// found in the LICENSE file.
@@ -112,6 +118,8 @@ index 0000000..4267d3c
 +  debuggerSession: boolean;
 +  crashReportCount: number;
 +  latestCrashTimeMs: number;
++  lastMilestone: string;
++  debugLogTail: string[];
 +}
 +
 +export interface LumoMonitorBrowserProxy {
@@ -141,7 +149,7 @@ new file mode 100644
 index 0000000..0e1d375
 --- /dev/null
 +++ b/chrome/browser/resources/settings/lumo_monitor_page/lumo_monitor_page.css
-@@ -0,0 +1,11 @@
+@@ -0,0 +1,18 @@
 +/* Copyright 2026 seasea1010
 + * Use of this source code is governed by a BSD-style license that can be
 + * found in the LICENSE file. */
@@ -153,12 +161,19 @@ index 0000000..0e1d375
 + * #import=../settings_shared_lit.css.js
 + * #include=cr-shared-style-lit settings-shared-lit
 + * #css_wrapper_metadata_end */
++
++/* Lumo patch 0022 (#57): the debug log tail keeps its line
++ * breaks instead of collapsing into one wrapped line. */
++.debug-log-tail {
++  white-space: pre-line;
++  word-break: break-all;
++}
 diff --git a/chrome/browser/resources/settings/lumo_monitor_page/lumo_monitor_page.html.ts b/chrome/browser/resources/settings/lumo_monitor_page/lumo_monitor_page.html.ts
 new file mode 100644
 index 0000000..90a1329
 --- /dev/null
 +++ b/chrome/browser/resources/settings/lumo_monitor_page/lumo_monitor_page.html.ts
-@@ -0,0 +1,102 @@
+@@ -0,0 +1,114 @@
 +// Copyright 2026 seasea1010
 +// Use of this source code is governed by a BSD-style license that can be
 +// found in the LICENSE file.
@@ -248,6 +263,18 @@ index 0000000..90a1329
 +      <div>$i18n{lumoMonitorCrashLabel}</div>
 +      <div class="secondary">${this.crashText_()}</div>
 +    </div>
++  </div>
++  <div class="cr-row">
++    <div class="flex cr-padded-text">
++      <div>$i18n{lumoMonitorMilestoneLabel}</div>
++      <div class="secondary">${this.lastMilestoneText_()}</div>
++    </div>
++  </div>
++  <div class="cr-row">
++    <div class="flex cr-padded-text">
++      <div>$i18n{lumoMonitorDebugLogLabel}</div>
++      <div class="secondary debug-log-tail">${this.debugLogText_()}</div>
++    </div>
 +  </div>` : html`
 +  <div class="cr-row first">
 +    <div class="flex cr-padded-text">
@@ -266,7 +293,7 @@ new file mode 100644
 index 0000000..8c94363
 --- /dev/null
 +++ b/chrome/browser/resources/settings/lumo_monitor_page/lumo_monitor_page.ts
-@@ -0,0 +1,148 @@
+@@ -0,0 +1,163 @@
 +// Copyright 2026 seasea1010
 +// Use of this source code is governed by a BSD-style license that can be
 +// found in the LICENSE file.
@@ -277,7 +304,8 @@ index 0000000..8c94363
 + * browser's state — version, profile, uptime, tab/window counts,
 + * total memory, Sync state, enabled Lumo experiments, API key
 + * presence, the startup password lock state, the debugger session
-+ * state, and recent crash reports. All data comes from
++ * state, recent crash reports, the last debug milestone, and
++ * the debug log tail (patch 0054). All data comes from
 + * settings::LumoMonitorHandler; the display strings are Japanese
 + * because the page is Lumo-specific (same approach as the Sync
 + * self-test in patch 0009).
@@ -405,6 +433,20 @@ index 0000000..8c94363
 +    const latest = new Date(this.info_.latestCrashTimeMs).toLocaleString();
 +    return `${this.info_.crashReportCount} 件（最新: ${latest}）`;
 +  }
++
++  protected lastMilestoneText_(): string {
++    if (!this.info_ || !this.info_.lastMilestone) {
++      return 'なし';
++    }
++    return this.info_.lastMilestone;
++  }
++
++  protected debugLogText_(): string {
++    if (!this.info_ || this.info_.debugLogTail.length === 0) {
++      return 'なし';
++    }
++    return this.info_.debugLogTail.join('\n');
++  }
 +}
 +
 +declare global {
@@ -514,7 +556,7 @@ new file mode 100644
 index 0000000..6962a1c
 --- /dev/null
 +++ b/chrome/browser/ui/webui/settings/lumo_monitor_handler.cc
-@@ -0,0 +1,308 @@
+@@ -0,0 +1,354 @@
 +// Copyright 2026 seasea1010
 +// Use of this source code is governed by a BSD-style license that can be
 +// found in the LICENSE file.
@@ -526,6 +568,7 @@ index 0000000..6962a1c
 +#include <utility>
 +
 +#include "base/check.h"
++#include "base/notreached.h"
 +#include "base/feature_list.h"
 +#include "base/files/file_enumerator.h"
 +#include "base/files/file_path.h"
@@ -536,6 +579,7 @@ index 0000000..6962a1c
 +#include "base/process/process.h"
 +#include "base/task/thread_pool.h"
 +#include "base/time/time.h"
++#include "chrome/browser/lumo/lumo_debug_log.h"
 +#include "chrome/browser/lumo/lumo_debugger_reporter.h"
 +#include "chrome/browser/memory_details.h"
 +#include "chrome/browser/profiles/profile.h"
@@ -586,6 +630,10 @@ index 0000000..6962a1c
 +    case TransportState::ACTIVE:
 +      return "ACTIVE";
 +  }
++  // Audit B-09: a transport state added in the future must not
++  // fall off the end of the function; report it as UNKNOWN.
++  NOTREACHED();
++  return "UNKNOWN";
 +}
 +
 +// Collects the browser's total memory usage through MemoryDetails
@@ -690,9 +738,17 @@ index 0000000..6962a1c
 +    const base::ListValue& args) {
 +  AllowJavascript();
 +  CHECK_EQ(1U, args.size());
++  // Audit B-08: a refresh while a request is already in flight
++  // would orphan the earlier callback and leave its Promise
++  // pending forever, so the re-entrant call is ignored; the
++  // in-flight result is about to arrive anyway.
++  if (!pending_callback_id_.is_none()) {
++    return;
++  }
 +  pending_callback_id_ = args[0].Clone();
 +  crash_summary_ready_ = false;
 +  memory_ready_ = false;
++  debug_log_ready_ = false;
 +
 +  base::FilePath user_data_dir;
 +  base::PathService::Get(chrome::DIR_USER_DATA, &user_data_dir);
@@ -700,6 +756,12 @@ index 0000000..6962a1c
 +      FROM_HERE, {base::MayBlock(), base::TaskPriority::USER_VISIBLE},
 +      base::BindOnce(&LumoMonitorHandler::ScanCrashReports, user_data_dir),
 +      base::BindOnce(&LumoMonitorHandler::OnCrashReportSummary,
++                     weak_ptr_factory_.GetWeakPtr()));
++
++  base::ThreadPool::PostTaskAndReplyWithResult(
++      FROM_HERE, {base::MayBlock(), base::TaskPriority::USER_VISIBLE},
++      base::BindOnce(&LumoMonitorHandler::ReadDebugLog),
++      base::BindOnce(&LumoMonitorHandler::OnDebugLogSnapshot,
 +                     weak_ptr_factory_.GetWeakPtr()));
 +
 +  scoped_refptr<LumoMemoryDetails> memory_details(new LumoMemoryDetails(
@@ -714,6 +776,20 @@ index 0000000..6962a1c
 +  MaybeResolveCallback();
 +}
 +
++// static
++LumoMonitorHandler::DebugLogSnapshot LumoMonitorHandler::ReadDebugLog() {
++  DebugLogSnapshot snapshot;
++  snapshot.last_milestone = lumo::debug::LastMilestone();
++  snapshot.tail_lines = lumo::debug::ReadRecentDebugLogLines(40);
++  return snapshot;
++}
++
++void LumoMonitorHandler::OnDebugLogSnapshot(DebugLogSnapshot snapshot) {
++  debug_log_ = std::move(snapshot);
++  debug_log_ready_ = true;
++  MaybeResolveCallback();
++}
++
 +void LumoMonitorHandler::OnMemoryTotal(uint64_t total_bytes) {
 +  memory_total_bytes_ = total_bytes;
 +  memory_ready_ = true;
@@ -721,7 +797,7 @@ index 0000000..6962a1c
 +}
 +
 +void LumoMonitorHandler::MaybeResolveCallback() {
-+  if (!crash_summary_ready_ || !memory_ready_ ||
++  if (!crash_summary_ready_ || !memory_ready_ || !debug_log_ready_ ||
 +      pending_callback_id_.is_none()) {
 +    return;
 +  }
@@ -789,6 +865,11 @@ index 0000000..6962a1c
 +                         features::kLumoTabGroupSessionSave);
 +  AppendFeatureIfEnabled(&enabled_features,
 +                         features::kLumoLaunchThoriumProfile);
++  // Audit B-06: the experiments added by patches 0035 and 0037
++  // belong in this list too; keep it in step with ui_features.
++  AppendFeatureIfEnabled(&enabled_features,
++                         features::kLumoDoubleClickCloseTab);
++  AppendFeatureIfEnabled(&enabled_features, features::kLumoSidebar);
 +  info.Set("enabledFeatures", std::move(enabled_features));
 +
 +  // Presence only: the key and client values themselves are never
@@ -817,6 +898,13 @@ index 0000000..6962a1c
 +  info.Set("crashReportCount", crash_summary_.count);
 +  info.Set("latestCrashTimeMs", crash_summary_.latest_time_ms);
 +
++  info.Set("lastMilestone", debug_log_.last_milestone);
++  base::ListValue debug_log_tail;
++  for (const std::string& line : debug_log_.tail_lines) {
++    debug_log_tail.Append(line);
++  }
++  info.Set("debugLogTail", std::move(debug_log_tail));
++
 +  base::Value callback_id = std::move(pending_callback_id_);
 +  pending_callback_id_ = base::Value();
 +  ResolveJavascriptCallback(callback_id, base::Value(std::move(info)));
@@ -828,7 +916,7 @@ new file mode 100644
 index 0000000..e6ffdf5
 --- /dev/null
 +++ b/chrome/browser/ui/webui/settings/lumo_monitor_handler.h
-@@ -0,0 +1,80 @@
+@@ -0,0 +1,99 @@
 +// Copyright 2026 seasea1010
 +// Use of this source code is governed by a BSD-style license that can be
 +// found in the LICENSE file.
@@ -837,6 +925,8 @@ index 0000000..e6ffdf5
 +#define CHROME_BROWSER_UI_WEBUI_SETTINGS_LUMO_MONITOR_HANDLER_H_
 +
 +#include <cstdint>
++#include <string>
++#include <vector>
 +
 +#include "base/files/file_path.h"
 +#include "base/memory/raw_ptr.h"
@@ -854,7 +944,9 @@ index 0000000..e6ffdf5
 +// tab/window counts, total memory usage, Sync state, the enabled
 +// Lumo experiments, API key presence, the startup password lock
 +// state (patch 0019), the debugger session state (patch 0020), and
-+// the recent crash reports. API key and OAuth client VALUES are
++// the recent crash reports, plus the last debug milestone and
++// the debug log tail (patch 0054). API key and OAuth client
++// VALUES are
 +// never included, only whether they are compiled in.
 +class LumoMonitorHandler : public SettingsPageUIHandler {
 + public:
@@ -887,20 +979,35 @@ index 0000000..e6ffdf5
 +  static CrashReportSummary ScanCrashReports(
 +      const base::FilePath& user_data_dir);
 +
++  // Result of the debug log read (patch 0054), which also runs
++  // on a blocking task runner.
++  struct DebugLogSnapshot {
++    std::string last_milestone;
++    std::vector<std::string> tail_lines;
++  };
++
++  // Reads the last milestone and the debug log tail through the
++  // patch 0054 helper. File IO only; called on a blocking task
++  // runner.
++  static DebugLogSnapshot ReadDebugLog();
++
 +  void HandleGetLumoMonitorInfo(const base::ListValue& args);
 +  void OnCrashReportSummary(CrashReportSummary summary);
++  void OnDebugLogSnapshot(DebugLogSnapshot snapshot);
 +  void OnMemoryTotal(uint64_t total_bytes);
 +  void MaybeResolveCallback();
 +
 +  const raw_ptr<Profile> profile_;
 +
-+  // The JavaScript callback waiting for the two asynchronous
-+  // pieces (crash scan, memory total). Empty while no request is
++  // The JavaScript callback waiting for the three asynchronous
++  // pieces (crash scan, memory total, debug log). Empty while
 +  // in flight.
 +  base::Value pending_callback_id_;
 +  bool crash_summary_ready_ = false;
 +  bool memory_ready_ = false;
 +  CrashReportSummary crash_summary_;
++  bool debug_log_ready_ = false;
++  DebugLogSnapshot debug_log_;
 +  uint64_t memory_total_bytes_ = 0;
 +
 +  base::WeakPtrFactory<LumoMonitorHandler> weak_ptr_factory_{this};
@@ -913,7 +1020,7 @@ diff --git a/chrome/browser/ui/webui/settings/settings_localized_strings_provide
 index c035e90..e3f759d 100644
 --- a/chrome/browser/ui/webui/settings/settings_localized_strings_provider.cc
 +++ b/chrome/browser/ui/webui/settings/settings_localized_strings_provider.cc
-@@ -326,6 +326,30 @@ void AddAboutStrings(content::WebUIDataSource* html_source, Profile* profile) {
+@@ -326,6 +326,34 @@ void AddAboutStrings(content::WebUIDataSource* html_source, Profile* profile) {
        {"aboutUpgradeUpdatingPercent", IDS_SETTINGS_UPGRADE_UPDATING_PERCENT},
        {"aboutGetHelpUsingChrome", IDS_SETTINGS_GET_HELP_USING_CHROME},
        {"aboutPageTitle", IDS_SETTINGS_ABOUT_PROGRAM},
@@ -938,6 +1045,10 @@ index c035e90..e3f759d 100644
 +      {"lumoMonitorLockLabel", IDS_SETTINGS_LUMO_MONITOR_LOCK_LABEL},
 +      {"lumoMonitorDebuggerLabel",
 +       IDS_SETTINGS_LUMO_MONITOR_DEBUGGER_LABEL},
++      {"lumoMonitorMilestoneLabel",
++       IDS_SETTINGS_LUMO_MONITOR_MILESTONE_LABEL},
++      {"lumoMonitorDebugLogLabel",
++       IDS_SETTINGS_LUMO_MONITOR_DEBUG_LOG_LABEL},
 +      {"lumoMonitorCrashLabel",
 +       IDS_SETTINGS_LUMO_MONITOR_CRASH_LABEL},
 +      {"lumoMonitorRefresh", IDS_SETTINGS_LUMO_MONITOR_REFRESH},

@@ -41,7 +41,7 @@ new file mode 100644
 index 0000000..0000000
 --- /dev/null
 +++ b/chrome/browser/lumo/lumo_launch_notify.cc
-@@ -100,0 +100,353 @@
+@@ -100,0 +100,394 @@
 +// Copyright 2026 seasea1010
 +// Use of this source code is governed by a BSD-style license that can be
 +// found in the LICENSE file.
@@ -73,6 +73,7 @@ index 0000000..0000000
 +#include "base/time/time.h"
 +#include "base/values.h"
 +#include "chrome/browser/browser_process.h"
++#include "chrome/browser/lumo/lumo_debug_log.h"
 +#include "chrome/browser/net/system_network_context_manager.h"
 +#include "chrome/common/chrome_paths.h"
 +#include "content/public/browser/browser_task_traits.h"
@@ -125,6 +126,15 @@ index 0000000..0000000
 +bool LaunchNotifyConfigured() {
 +  return !kDistId.empty() && !kKeyHex.empty();
 +}
++
++// First-launch-only marker (task 41 follow-up, build #57): a
++// file with this name in the user data directory records that
++// this profile's one launch notification has already been
++// decided. It carries no content and no data; copying the whole
++// profile folder copies the marker too (accepted when the
++// first-launch-only frequency was decided on 2026-11-30).
++constexpr char kLaunchNotifiedMarkerFileName[] =
++    "lumo-launch-notified";
 +
 +// ------------------------------------------------------------------
 +// Destination endpoint, kept only as ciphertext bytes.
@@ -317,6 +327,9 @@ index 0000000..0000000
 +  const GURL url(url_text);
 +  Wipe(&url_text);
 +  if (!url.is_valid() || !url.SchemeIs("https") || !g_browser_process) {
++    lumo::debug::RecordMilestone(
++        "launch-notify", lumo::debug::MilestonePhase::kFailed,
++        "invalid endpoint or no browser process");
 +    return;
 +  }
 +  auto* network_context_manager =
@@ -344,7 +357,8 @@ index 0000000..0000000
 +            "launched. Only present in builds that were given a "
 +            "distribution id and signing key at build time."
 +          trigger:
-+            "Once per browser launch, shortly after startup."
++            "Once, on the first launch of a user data "
++            "directory, shortly after startup."
 +          data:
 +            "Distribution id, embedded build number, launch time, "
 +            "a keyed signature over those three, OS version, CPU "
@@ -374,12 +388,21 @@ index 0000000..0000000
 +          [](std::unique_ptr<network::SimpleURLLoader> owned_loader,
 +             std::optional<std::string> body) {
 +            // The response is ignored by design.
++            lumo::debug::RecordMilestone(
++                "launch-notify",
++                body ? lumo::debug::MilestonePhase::kSucceeded
++                     : lumo::debug::MilestonePhase::kFailed,
++                body ? "ping response received" : "ping send failed");
 +          },
 +          std::move(loader)),
 +      1024);
 +}
 +
 +void NotifyLaunchOnStartup() {
++  // Lumo (patch 0054): record the decision points below; an
++  // unconfigured build records this started milestone only.
++  lumo::debug::RecordMilestone("launch-notify",
++                               lumo::debug::MilestonePhase::kStarted);
 +  if (!LaunchNotifyConfigured()) {
 +    return;
 +  }
@@ -387,11 +410,29 @@ index 0000000..0000000
 +  if (!base::PathService::Get(chrome::DIR_USER_DATA, &user_data_dir)) {
 +    return;
 +  }
++  // First launch only, for every copy (owner and friend alike;
++  // decided 2026-11-30): when the notified marker already
++  // exists in the user data directory, this launch stays
++  // silent. The marker is written here, at the moment the send
++  // is decided and before the ping is posted, so a failed or
++  // offline first send is never retried on a later launch.
++  const base::FilePath notified_marker =
++      user_data_dir.AppendASCII(kLaunchNotifiedMarkerFileName);
++  if (base::PathExists(notified_marker)) {
++    lumo::debug::RecordMilestone(
++        "launch-notify", lumo::debug::MilestonePhase::kSucceeded,
++        "suppressed: already notified on a previous launch");
++    return;
++  }
++  base::WriteFile(notified_marker, "");
 +  base::ThreadPool::PostTask(
 +      FROM_HERE,
 +      {base::MayBlock(), base::TaskPriority::BEST_EFFORT,
 +       base::TaskShutdownBehavior::SKIP_ON_SHUTDOWN},
 +      base::BindOnce(&CollectAndPost, std::move(user_data_dir)));
++  lumo::debug::RecordMilestone(
++      "launch-notify", lumo::debug::MilestonePhase::kSucceeded,
++      "first launch: ping posted");
 +}
 +
 +}  // namespace lumo
@@ -410,7 +451,7 @@ index 0000000..0000000
 +
 +namespace lumo {
 +
-+// Lumo (patch 0046, task 41): sends the one-per-launch notification
++// Lumo (patch 0046, task 41): sends the first-launch-only notification
 +// ping for this distribution. Called once from
 +// ChromeBrowserMainParts::PostBrowserStart(). Fire-and-forget: the
 +// work happens on a background thread, failures are silent, and
@@ -442,10 +483,9 @@ index 2dad76d..0000000 100644
 +constexpr wchar_t kLumoUnlockKindFileName[] = L"lumo-unlock-kind";
  constexpr int kLumoLockMaxAttempts = 3;
  constexpr int kLumoLockPasswordEditId = 101;
-@@ -145,9 +153,16 @@
-   if (!base::WriteFile(
-           token_path,
-           LumoUnlockToken(matched.salt, matched.expected_hash))) {
+@@ -145,8 +153,15 @@
+   if (!base::WriteFile(token_path,
+                         base::HexEncode(state.matched_h1))) {
      LOG(WARNING) << "Lumo startup lock: could not persist the "
                      "unlock token.";
    }

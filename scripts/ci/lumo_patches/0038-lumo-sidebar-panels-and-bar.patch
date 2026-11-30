@@ -67,9 +67,9 @@ index 7c8572b..1907b08 100644
  
 +  // Lumo: Floorp-style sidebar icon bar (patch 0038). Created only
 +  // while the kLumoSidebar experiment is enabled and only for
-+  // normal browser windows. Layout() pins it to the left edge of
-+  // the contents area; like the label above it paints to its own
-+  // layer so it stays visible above the web contents.
++  // normal browser windows. Layout() pins it to the window's left
++  // edge and shifts the side panel and the web contents right by
++  // the bar's width, so the bar takes real layout space.
 +  if (base::FeatureList::IsEnabled(features::kLumoSidebar) &&
 +      browser->GetType() == BrowserWindowInterface::Type::TYPE_NORMAL) {
 +    lumo_sidebar_bar_ = AddChildView(
@@ -77,24 +77,41 @@ index 7c8572b..1907b08 100644
 +  }
 +
  #if BUILDFLAG(IS_WIN)
-@@ -100,4 +100,20 @@
+@@ -100,4 +100,37 @@
      startup_layout_state_ = StartupLayoutState::kDeferring;
    }
  
-+  // Lumo: keep the sidebar icon bar pinned to the left edge of the
-+  // contents area (patch 0038). The bar is an overlay and does not
-+  // shrink the web contents. The development-stage label below is
-+  // re-fronted after this block, so it stays on top of the bar's
-+  // empty top strip.
++  // Lumo: give the sidebar icon bar real layout space at the left
++  // edge of the window (patch 0038; layout revised for build #57,
++  // K-01/K-03). The bar is pinned to x = 0 -- the window's left
++  // edge -- and the side panel and the web contents are shifted
++  // right by the bar's width and narrowed accordingly, so the
++  // order is always [bar][panel][contents] and the page shrinks
++  // while the bar (and an open panel) are shown, instead of the
++  // bar floating over the page. This block runs after the layout
++  // manager has placed the panel and the contents for this pass,
++  // so shifting their fresh bounds is idempotent. The
++  // development-stage label below is re-fronted after this block.
 +  if (lumo_sidebar_bar_ && multi_contents_view_) {
-+    const gfx::Rect contents_bounds = multi_contents_view_->bounds();
 +    const int bar_width =
 +        GetProfile()->GetPrefs()->GetBoolean(
 +            prefs::kLumoSidebarBarCollapsed)
 +            ? lumo_sidebar::LumoSidebarBar::kCollapsedWidth
 +            : lumo_sidebar::LumoSidebarBar::kExpandedWidth;
-+    lumo_sidebar_bar_->SetBounds(contents_bounds.x(), contents_bounds.y(),
-+                                 bar_width, contents_bounds.height());
++    const gfx::Rect contents_bounds = multi_contents_view_->bounds();
++    if (side_panel_ && side_panel_->GetVisible()) {
++      gfx::Rect panel_bounds = side_panel_->bounds();
++      panel_bounds.set_x(panel_bounds.x() + bar_width);
++      side_panel_->SetBoundsRect(panel_bounds);
++    }
++    gfx::Rect shifted_contents = contents_bounds;
++    shifted_contents.set_x(contents_bounds.x() + bar_width);
++    shifted_contents.set_width(contents_bounds.width() > bar_width
++                                   ? contents_bounds.width() - bar_width
++                                   : 0);
++    multi_contents_view_->SetBoundsRect(shifted_contents);
++    lumo_sidebar_bar_->SetBounds(0, contents_bounds.y(), bar_width,
++                                 contents_bounds.height());
 +  }
 +
    // Lumo: keep the development-stage label pinned to the bottom-right
@@ -102,13 +119,15 @@ diff --git a/chrome/browser/ui/views/frame/browser_view.h b/chrome/browser/ui/vi
 index bf00259..f89f690 100644
 --- a/chrome/browser/ui/views/frame/browser_view.h
 +++ b/chrome/browser/ui/views/frame/browser_view.h
-@@ -100,3 +100,9 @@
+@@ -100,3 +100,11 @@
    raw_ptr<views::Label> lumo_dev_stage_label_ = nullptr;
  
 +  // Lumo: Floorp-style sidebar icon bar (patch 0038). Created in
 +  // the constructor while the kLumoSidebar experiment is enabled;
-+  // Layout() keeps it pinned to the left edge of the contents area.
-+  // Stored as a plain View; the concrete type lives in the .cc.
++  // Layout() pins it to the window's left edge and shifts the side
++  // panel and the web contents right by the bar's width, so the
++  // bar takes real layout space (build #57, K-01/K-03). Stored as
++  // a plain View; the concrete type lives in the .cc.
 +  raw_ptr<views::View> lumo_sidebar_bar_ = nullptr;
 +
    // The view that contains the tabstrip, new tab button, and grab handle space.
@@ -130,22 +149,25 @@ new file mode 100644
 index 0000000..0b3da5c
 --- /dev/null
 +++ b/chrome/browser/ui/views/side_panel/lumo/lumo_sidebar_bar.cc
-@@ -100,0 +100,268 @@
+@@ -100,0 +100,373 @@
 +// Copyright 2026 seasea1010
 +// Use of this source code is governed by a BSD-style license that can be
 +// found in the LICENSE file.
 +
 +#include "chrome/browser/ui/views/side_panel/lumo/lumo_sidebar_bar.h"
 +
++#include <algorithm>
 +#include <memory>
 +#include <string>
 +#include <utility>
 +
 +#include "base/functional/bind.h"
++#include "base/logging.h"
 +#include "base/strings/utf_string_conversions.h"
 +#include "base/task/sequenced_task_runner.h"
 +#include "base/values.h"
 +#include "chrome/app/vector_icons/vector_icons.h"
++#include "chrome/browser/lumo/lumo_debug_log.h"
 +#include "chrome/browser/profiles/profile.h"
 +#include "chrome/browser/ui/browser_window/public/browser_window_interface.h"
 +#include "chrome/browser/ui/chrome_pages.h"
@@ -195,6 +217,11 @@ index 0000000..0b3da5c
 +
 +LumoSidebarBar::LumoSidebarBar(BrowserWindowInterface* browser)
 +    : browser_(browser), profile_(browser->GetProfile()) {
++  // Lumo (patch 0054): bar creation is the sidebar's init
++  // milestone; BrowserView only creates this bar while the
++  // kLumoSidebar experiment is enabled for a normal window.
++  lumo::debug::RecordMilestone("sidebar",
++                               lumo::debug::MilestonePhase::kStarted);
 +  auto* layout = SetLayoutManager(std::make_unique<views::BoxLayout>(
 +      views::BoxLayout::Orientation::kVertical,
 +      gfx::Insets::TLBR(kTopInset, 6, 6, 6), kButtonSpacing));
@@ -203,12 +230,25 @@ index 0000000..0b3da5c
 +  layout->set_cross_axis_alignment(
 +      views::BoxLayout::CrossAxisAlignment::kCenter);
 +  SetBackground(views::CreateSolidBackground(kColorToolbar));
-+  // The bar overlaps the web contents, so it must paint to its own
-+  // layer to stay visible above the contents layer (the same reason
-+  // the patch 0008 label paints to a layer).
++  // The bar takes real layout space (BrowserView::Layout() shifts
++  // the panel and the contents right by the bar's width), but it
++  // still paints to its own layer so it stays in front of sibling
++  // overlay layers that span the contents area, such as the side
++  // panel transition scrim.
 +  SetPaintToLayer();
 +  layer()->SetFillsBoundsOpaquely(false);
 +  layer()->SetName("Lumo Sidebar Bar");
++
++  // Rebuild the buttons when the web panel presets change (a panel
++  // added or removed from the web panel view, in any window).
++  pref_change_registrar_.Init(profile_->GetPrefs());
++  pref_change_registrar_.Add(
++      prefs::kLumoSidebarWebPanels,
++      base::BindRepeating(&LumoSidebarBar::OnWebPanelsPrefChanged,
++                          base::Unretained(this)));
++  lumo::debug::RecordMilestone("sidebar",
++                               lumo::debug::MilestonePhase::kSucceeded,
++                               "bar created");
 +}
 +
 +LumoSidebarBar::~LumoSidebarBar() = default;
@@ -225,6 +265,24 @@ index 0000000..0b3da5c
 +  base::SequencedTaskRunner::GetCurrentDefault()->PostTask(
 +      FROM_HERE, base::BindOnce(&LumoSidebarBar::BuildButtons,
 +                                weak_factory_.GetWeakPtr()));
++}
++
++void LumoSidebarBar::Layout(PassKey) {
++  LayoutSuperclass<views::View>(this);
++  if (!IsCollapsed() || !collapse_button_) {
++    return;
++  }
++  // Collapsed strip (build #57, K-02): the BoxLayout side insets
++  // leave only a few pixels of content width in the strip, so the
++  // layout can squeeze the expand toggle into a near-zero-width,
++  // unclickable rect -- build #56 shipped a strip that looked empty
++  // and could not be re-expanded. Pin the toggle to a full-width
++  // target at the bottom of the strip so it always stays visible
++  // and clickable while collapsed.
++  constexpr int kToggleHeight = 36;
++  collapse_button_->SetVisible(true);
++  collapse_button_->SetBounds(0, std::max(0, height() - kToggleHeight),
++                              width(), kToggleHeight);
 +}
 +
 +void LumoSidebarBar::BuildButtons() {
@@ -253,6 +311,18 @@ index 0000000..0b3da5c
 +      AddWebPanelPresetButton(*name, *url);
 +    }
 +  }
++
++  // "Add a web panel" button (build #57, B-02): opens the web
++  // panel, whose header URL field takes the address and whose
++  // add/remove button stores it in the presets pref.
++  auto add_button = std::make_unique<views::LabelButton>(
++      base::BindRepeating(&LumoSidebarBar::OnAddWebPanelPressed,
++                          base::Unretained(this)),
++      u"+");
++  add_button->SetTooltipText(
++      l10n_util::GetStringUTF16(IDS_LUMO_SIDEBAR_ADD_WEB_PANEL));
++  add_button->SetHorizontalAlignment(gfx::ALIGN_CENTER);
++  collapsible_children_.push_back(AddChildView(std::move(add_button)));
 +
 +  AddSeparator();
 +
@@ -299,23 +369,56 @@ index 0000000..0b3da5c
 +  InvalidateLayout();
 +}
 +
++void LumoSidebarBar::RebuildButtons() {
++  RemoveAllChildViews();
++  collapsible_children_.clear();
++  collapse_button_ = nullptr;
++  BuildButtons();
++}
++
++void LumoSidebarBar::OnWebPanelsPrefChanged() {
++  if (buttons_built_) {
++    RebuildButtons();
++  }
++}
++
 +void LumoSidebarBar::AddEntryButton(SidePanelEntryKey key) {
 +  actions::ActionItem* item = SidePanelHelper::GetActionItem(browser_, key);
 +  if (!item) {
++    // Never drop an entry silently (build #57, B-01): if a button
++    // is missing from the bar, the log says why.
++    LOG(WARNING) << "Lumo sidebar: no action item for side panel entry "
++                 << static_cast<int>(key.id()) << "; button skipped";
 +    return;
 +  }
-+  ui::ImageModel image = item->GetImage();
-+  if (!image.IsVectorIcon()) {
++  const std::u16string tooltip(item->GetText());
++  auto callback = base::BindRepeating(&LumoSidebarBar::ToggleEntry,
++                                      base::Unretained(this), key);
++  const ui::ImageModel image = item->GetImage();
++  if (image.IsVectorIcon()) {
++    const gfx::VectorIcon* icon = image.GetVectorIcon().vector_icon();
++    if (icon) {
++      collapsible_children_.push_back(AddChildView(
++          MakeIconButton(std::move(callback), *icon, tooltip)));
++      return;
++    }
++    LOG(WARNING) << "Lumo sidebar: vector icon missing for side panel entry "
++                 << static_cast<int>(key.id()) << "; button skipped";
 +    return;
 +  }
-+  const gfx::VectorIcon* icon = image.GetVectorIcon().vector_icon();
-+  if (!icon) {
++  if (image.IsImage()) {
++    // Bitmap icons (extension icons are rasters, not vector icons):
++    // hand the ImageModel to an ImageButton directly instead of
++    // dropping the entry, which is what build #56 did (B-01).
++    auto button = std::make_unique<views::ImageButton>(std::move(callback));
++    button->SetImageModel(views::Button::STATE_NORMAL, image);
++    button->SetTooltipText(tooltip);
++    collapsible_children_.push_back(AddChildView(std::move(button)));
 +    return;
 +  }
-+  collapsible_children_.push_back(AddChildView(MakeIconButton(
-+      base::BindRepeating(&LumoSidebarBar::ToggleEntry,
-+                          base::Unretained(this), key),
-+      *icon, std::u16string(item->GetText()))));
++  LOG(WARNING) << "Lumo sidebar: action item for side panel entry "
++               << static_cast<int>(key.id())
++               << " has no usable icon; button skipped";
 +}
 +
 +void LumoSidebarBar::AddWebPanelPresetButton(const std::string& name,
@@ -361,6 +464,15 @@ index 0000000..0b3da5c
 +  }
 +}
 +
++void LumoSidebarBar::OnAddWebPanelPressed() {
++  // Opens the web panel; its header URL field and add/remove button
++  // are the write path for the presets pref (B-02).
++  if (auto* side_panel_ui = SidePanelUI::From(browser_)) {
++    side_panel_ui->Show(SidePanelEntryId::kLumoWebPanel,
++                        SidePanelOpenTrigger::kToolbarButton);
++  }
++}
++
 +void LumoSidebarBar::OnCollapseToggle() {
 +  if (!profile_) {
 +    return;
@@ -370,6 +482,14 @@ index 0000000..0b3da5c
 +                    !prefs->GetBoolean(prefs::kLumoSidebarBarCollapsed));
 +  RefreshCollapsedState();
 +  InvalidateLayout();
++  // The bar's width is chosen by the parent BrowserView::Layout()
++  // from this pref, so the parent must be invalidated too (build
++  // #57, K-02): invalidating only the bar left the parent at the old
++  // width, which is one reason the toggle appeared to do nothing in
++  // build #56 (see the audit's findings-b supplement).
++  if (views::View* parent_view = parent()) {
++    parent_view->InvalidateLayout();
++  }
 +}
 +
 +void LumoSidebarBar::OnSettingsPressed() {
@@ -384,6 +504,10 @@ index 0000000..0b3da5c
 +    child->SetVisible(!collapsed);
 +  }
 +  if (collapse_button_) {
++    // The expand/collapse toggle is not part of the collapsible
++    // set: it must stay visible and clickable in both states so a
++    // collapsed bar can always be re-expanded (K-02).
++    collapse_button_->SetVisible(true);
 +    collapse_button_->SetText(collapsed ? u"\u203a" : u"\u2039");
 +    collapse_button_->SetTooltipText(l10n_util::GetStringUTF16(
 +        collapsed ? IDS_LUMO_SIDEBAR_EXPAND : IDS_LUMO_SIDEBAR_COLLAPSE));
@@ -404,7 +528,7 @@ new file mode 100644
 index 0000000..25c098d
 --- /dev/null
 +++ b/chrome/browser/ui/views/side_panel/lumo/lumo_sidebar_bar.h
-@@ -0,0 +1,77 @@
+@@ -0,0 +1,85 @@
 +// Copyright 2026 seasea1010
 +// Use of this source code is governed by a BSD-style license that can be
 +// found in the LICENSE file.
@@ -418,6 +542,7 @@ index 0000000..25c098d
 +#include "base/memory/raw_ptr.h"
 +#include "base/memory/weak_ptr.h"
 +#include "chrome/browser/ui/side_panel/side_panel_entry_key.h"
++#include "components/prefs/pref_change_registrar.h"
 +#include "ui/base/metadata/metadata_header_macros.h"
 +#include "ui/gfx/paint_vector_icon.h"
 +#include "ui/views/view.h"
@@ -434,15 +559,17 @@ index 0000000..25c098d
 +// The Floorp-style vertical icon bar shown at the left edge of the
 +// browser window while the kLumoSidebar feature is enabled (Lumo
 +// patch 0038). Buttons toggle the built-in side panel entries, open
-+// web panels, and toggle extension side panels. The bar is an
-+// overlay: BrowserView::Layout() pins it to the left edge of the
-+// contents area without shrinking the web contents.
++// web panels, and toggle extension side panels. The bar takes real
++// layout space: BrowserView::Layout() pins it to the window's left
++// edge (x = 0) and shifts the side panel and the web contents right
++// by the bar's width, so the order is always [bar][panel][contents]
++// and the page narrows while the bar is shown (build #57, K-01/K-03).
 +class LumoSidebarBar : public views::View {
 +  METADATA_HEADER(LumoSidebarBar, views::View)
 +
 + public:
 +  static constexpr int kExpandedWidth = 52;
-+  static constexpr int kCollapsedWidth = 20;
++  static constexpr int kCollapsedWidth = 24;
 +  // Space left above the first button so the always-visible
 +  // development-stage label (patch 0008) never overlaps a button.
 +  static constexpr int kTopInset = 40;
@@ -454,9 +581,11 @@ index 0000000..25c098d
 +
 +  // views::View:
 +  void AddedToWidget() override;
++  void Layout(PassKey) override;
 +
 + private:
 +  void BuildButtons();
++  void RebuildButtons();
 +  void AddEntryButton(SidePanelEntryKey key);
 +  void AddWebPanelPresetButton(const std::string& name,
 +                               const std::string& url);
@@ -468,6 +597,8 @@ index 0000000..25c098d
 +  void ToggleEntry(SidePanelEntryKey key);
 +  void OnCollapseToggle();
 +  void OnSettingsPressed();
++  void OnAddWebPanelPressed();
++  void OnWebPanelsPrefChanged();
 +  void RefreshCollapsedState();
 +  bool IsCollapsed() const;
 +
@@ -476,6 +607,7 @@ index 0000000..25c098d
 +  bool buttons_built_ = false;
 +  raw_ptr<views::LabelButton> collapse_button_ = nullptr;
 +  std::vector<raw_ptr<views::View>> collapsible_children_;
++  PrefChangeRegistrar pref_change_registrar_;
 +  base::WeakPtrFactory<LumoSidebarBar> weak_factory_{this};
 +};
 +
@@ -563,7 +695,7 @@ new file mode 100644
 index 0000000..7a3bda6
 --- /dev/null
 +++ b/chrome/browser/ui/views/side_panel/lumo/lumo_web_panel_view.cc
-@@ -100,0 +100,63 @@
+@@ -100,0 +100,202 @@
 +// Copyright 2026 seasea1010
 +// Use of this source code is governed by a BSD-style license that can be
 +// found in the LICENSE file.
@@ -574,25 +706,67 @@ index 0000000..7a3bda6
 +#include <utility>
 +
 +#include "base/functional/bind.h"
++#include "base/strings/utf_string_conversions.h"
++#include "base/values.h"
 +#include "chrome/browser/profiles/profile.h"
 +#include "chrome/common/pref_names.h"
++#include "chrome/grit/generated_resources.h"
 +#include "components/prefs/pref_service.h"
 +#include "content/public/browser/navigation_controller.h"
 +#include "content/public/browser/web_contents.h"
++#include "ui/base/l10n/l10n_util.h"
 +#include "ui/base/metadata/metadata_impl_macros.h"
 +#include "ui/base/page_transition_types.h"
++#include "ui/events/keycodes/keyboard_codes.h"
++#include "ui/gfx/geometry/insets.h"
++#include "ui/views/controls/button/label_button.h"
++#include "ui/views/controls/label.h"
++#include "ui/views/controls/textfield/textfield.h"
 +#include "ui/views/controls/webview/webview.h"
++#include "ui/views/layout/box_layout.h"
 +#include "url/gurl.h"
 +
 +namespace lumo_sidebar {
 +
 +LumoWebPanelView::LumoWebPanelView(Profile* profile) : profile_(profile) {
-+  SetUseDefaultFillLayout(true);
++  auto* layout = SetLayoutManager(std::make_unique<views::BoxLayout>(
++      views::BoxLayout::Orientation::kVertical));
++  layout->set_cross_axis_alignment(
++      views::BoxLayout::CrossAxisAlignment::kStretch);
++
++  // Header row (build #57, B-02): a URL field -- the write path for
++  // the lumo.sidebar.web_panel_url pref -- and a button that adds
++  // the current URL to the sidebar presets, or removes it again.
++  auto header = std::make_unique<views::View>();
++  auto* header_layout =
++      header->SetLayoutManager(std::make_unique<views::BoxLayout>(
++          views::BoxLayout::Orientation::kHorizontal,
++          gfx::Insets::TLBR(6, 6, 6, 6), 6));
++  header_layout->set_cross_axis_alignment(
++      views::BoxLayout::CrossAxisAlignment::kCenter);
++  url_field_ = header->AddChildView(std::make_unique<views::Textfield>());
++  url_field_->SetPlaceholderText(
++      l10n_util::GetStringUTF16(IDS_LUMO_SIDEBAR_WEB_PANEL_URL_HINT));
++  url_field_->set_controller(this);
++  header_layout->SetFlexForView(url_field_, 1);
++  add_or_remove_button_ =
++      header->AddChildView(std::make_unique<views::LabelButton>(
++          base::BindRepeating(&LumoWebPanelView::OnAddOrRemovePressed,
++                              base::Unretained(this)),
++          std::u16string()));
++  AddChildView(std::move(header));
++
++  // Shown while no valid URL is set, instead of a blank panel.
++  empty_label_ = AddChildView(std::make_unique<views::Label>(
++      l10n_util::GetStringUTF16(IDS_LUMO_SIDEBAR_WEB_PANEL_EMPTY_PROMPT)));
++  empty_label_->SetMultiLine(true);
++  empty_label_->SetVisible(false);
 +
 +  content::WebContents::CreateParams create_params(profile);
 +  web_contents_ = content::WebContents::Create(create_params);
 +  web_view_ = AddChildView(std::make_unique<views::WebView>(profile));
 +  web_view_->SetWebContents(web_contents_.get());
++  layout->SetFlexForView(web_view_, 1);
 +
 +  pref_change_registrar_.Init(profile->GetPrefs());
 +  pref_change_registrar_.Add(
@@ -611,16 +785,113 @@ index 0000000..7a3bda6
 +  web_contents_.reset();
 +}
 +
++void LumoWebPanelView::ContentsChanged(views::Textfield* sender,
++                                       const std::u16string& new_contents) {}
++
++bool LumoWebPanelView::HandleKeyEvent(views::Textfield* sender,
++                                      const ui::KeyEvent& key_event) {
++  if (key_event.type() == ui::EventType::kKeyPressed &&
++      key_event.key_code() == ui::VKEY_RETURN) {
++    CommitUrlField();
++    return true;
++  }
++  return false;
++}
++
++void LumoWebPanelView::CommitUrlField() {
++  const std::string typed =
++      base::UTF16ToUTF8(std::u16string(url_field_->GetText()));
++  GURL url(typed);
++  if (!url.is_valid() && !typed.empty() &&
++      typed.find("://") == std::string::npos) {
++    // Bare hosts ("example.com") get the default scheme.
++    url = GURL("https://" + typed);
++  }
++  if (!url.is_valid()) {
++    return;
++  }
++  // Writing the pref navigates the panel via NavigateToPrefUrl().
++  profile_->GetPrefs()->SetString(prefs::kLumoSidebarWebPanelUrl,
++                                  url.spec());
++}
++
 +void LumoWebPanelView::NavigateToPrefUrl() {
 +  const std::string url_string =
 +      profile_->GetPrefs()->GetString(prefs::kLumoSidebarWebPanelUrl);
 +  const GURL url(url_string);
-+  if (!url.is_valid() || web_contents_->GetURL() == url) {
++  empty_label_->SetVisible(!url.is_valid());
++  if (url.is_valid() && web_contents_->GetURL() != url) {
++    content::NavigationController::LoadURLParams params(url);
++    params.transition_type = ui::PAGE_TRANSITION_TYPED;
++    web_contents_->GetController().LoadURLWithParams(params);
++  }
++  RefreshHeader(url);
++}
++
++void LumoWebPanelView::RefreshHeader(const GURL& current_url) {
++  if (url_field_) {
++    const std::u16string field_text(url_field_->GetText());
++    const std::u16string url_text =
++        base::UTF8ToUTF16(current_url.spec());
++    if (field_text != url_text) {
++      url_field_->SetText(url_text);
++    }
++  }
++  if (add_or_remove_button_) {
++    add_or_remove_button_->SetVisible(current_url.is_valid());
++    if (current_url.is_valid()) {
++      add_or_remove_button_->SetText(l10n_util::GetStringUTF16(
++          IsPreset(current_url.spec())
++              ? IDS_LUMO_SIDEBAR_REMOVE_PANEL
++              : IDS_LUMO_SIDEBAR_ADD_PANEL));
++    }
++  }
++}
++
++bool LumoWebPanelView::IsPreset(const std::string& url) const {
++  const base::ListValue& panels =
++      profile_->GetPrefs()->GetList(prefs::kLumoSidebarWebPanels);
++  for (const base::Value& panel : panels) {
++    if (panel.is_dict()) {
++      const std::string* panel_url = panel.GetDict().FindString("url");
++      if (panel_url && *panel_url == url) {
++        return true;
++      }
++    }
++  }
++  return false;
++}
++
++void LumoWebPanelView::OnAddOrRemovePressed() {
++  const std::string current =
++      profile_->GetPrefs()->GetString(prefs::kLumoSidebarWebPanelUrl);
++  const GURL url(current);
++  if (!url.is_valid()) {
 +    return;
 +  }
-+  content::NavigationController::LoadURLParams params(url);
-+  params.transition_type = ui::PAGE_TRANSITION_TYPED;
-+  web_contents_->GetController().LoadURLWithParams(params);
++  PrefService* prefs = profile_->GetPrefs();
++  base::ListValue kept;
++  bool removed = false;
++  for (const base::Value& panel :
++       prefs->GetList(prefs::kLumoSidebarWebPanels)) {
++    const std::string* panel_url =
++        panel.is_dict() ? panel.GetDict().FindString("url") : nullptr;
++    if (panel_url && *panel_url == current) {
++      removed = true;
++      continue;
++    }
++    kept.Append(panel.Clone());
++  }
++  if (!removed) {
++    base::DictValue dict;
++    dict.Set("name",
++             url.has_host() ? std::string(url.host()) : current);
++    dict.Set("url", current);
++    kept.Append(std::move(dict));
++  }
++  // The sidebar bars observe this pref and rebuild their buttons.
++  prefs->SetList(prefs::kLumoSidebarWebPanels, std::move(kept));
++  RefreshHeader(url);
 +}
 +
 +BEGIN_METADATA(LumoWebPanelView)
@@ -632,7 +903,7 @@ new file mode 100644
 index 0000000..f098df2
 --- /dev/null
 +++ b/chrome/browser/ui/views/side_panel/lumo/lumo_web_panel_view.h
-@@ -0,0 +1,53 @@
+@@ -0,0 +1,80 @@
 +// Copyright 2026 seasea1010
 +// Use of this source code is governed by a BSD-style license that can be
 +// found in the LICENSE file.
@@ -641,12 +912,15 @@ index 0000000..f098df2
 +#define CHROME_BROWSER_UI_VIEWS_SIDE_PANEL_LUMO_LUMO_WEB_PANEL_VIEW_H_
 +
 +#include <memory>
++#include <string>
 +
 +#include "base/memory/raw_ptr.h"
 +#include "components/prefs/pref_change_registrar.h"
 +#include "ui/base/metadata/metadata_header_macros.h"
++#include "ui/views/controls/textfield/textfield_controller.h"
 +#include "ui/views/view.h"
 +
++class GURL;
 +class Profile;
 +
 +namespace content {
@@ -654,18 +928,29 @@ index 0000000..f098df2
 +}  // namespace content
 +
 +namespace views {
++class Label;
++class LabelButton;
++class Textfield;
 +class WebView;
 +}  // namespace views
 +
 +namespace lumo_sidebar {
 +
 +// The content view of the Lumo sidebar web panel (patch 0038): a
-+// plain WebContents hosted in a views::WebView. It shows the URL
++// plain WebContents hosted in a views::WebView, topped by a header
++// row with a URL field and an add/remove-preset button (build #57,
++// B-02 -- the write path for the sidebar prefs). It shows the URL
 +// stored in the lumo.sidebar.web_panel_url pref and navigates
 +// whenever that pref changes (the sidebar bar sets it when a web
-+// panel button is pressed). No WebContentsDelegate is attached, so
-+// links that would open a new window do nothing in this version.
-+class LumoWebPanelView : public views::View {
++// panel button is pressed). Typing a URL into the header field and
++// pressing Enter writes the pref; the header button stores the
++// current URL in the lumo.sidebar.web_panels presets (or removes it
++// again). While no valid URL is set, an empty-state label prompts
++// for input instead of a blank panel. No WebContentsDelegate is
++// attached, so links that would open a new window do nothing in
++// this version.
++class LumoWebPanelView : public views::View,
++                         public views::TextfieldController {
 +  METADATA_HEADER(LumoWebPanelView, views::View)
 +
 + public:
@@ -674,11 +959,24 @@ index 0000000..f098df2
 +  LumoWebPanelView& operator=(const LumoWebPanelView&) = delete;
 +  ~LumoWebPanelView() override;
 +
++  // views::TextfieldController:
++  void ContentsChanged(views::Textfield* sender,
++                       const std::u16string& new_contents) override;
++  bool HandleKeyEvent(views::Textfield* sender,
++                      const ui::KeyEvent& key_event) override;
++
 + private:
 +  void NavigateToPrefUrl();
++  void CommitUrlField();
++  void RefreshHeader(const GURL& current_url);
++  void OnAddOrRemovePressed();
++  bool IsPreset(const std::string& url) const;
 +
 +  const raw_ptr<Profile> profile_;
 +  std::unique_ptr<content::WebContents> web_contents_;
++  raw_ptr<views::Textfield> url_field_ = nullptr;
++  raw_ptr<views::LabelButton> add_or_remove_button_ = nullptr;
++  raw_ptr<views::Label> empty_label_ = nullptr;
 +  raw_ptr<views::WebView> web_view_ = nullptr;
 +  PrefChangeRegistrar pref_change_registrar_;
 +};

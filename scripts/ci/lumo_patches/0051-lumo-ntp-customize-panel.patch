@@ -48,25 +48,338 @@ new file mode 100644
 index 0000000..0000000
 --- /dev/null
 +++ b/chrome/browser/ui/webui/side_panel/customize_chrome/lumo_ntp_customize_handler.cc
-@@ -100,0 +100,131 @@
+@@ -100,0 +100,517 @@
 +// Copyright 2026 The Lumo Authors
 +// Lumo NTP customization (patch 0051, task 38).
++//
++// Defensive by design (#57): WebUI messages come from renderer
++// processes, so every handler validates its arguments with plain
++// checks and logs instead of CHECK-ing. A malformed message must
++// never crash the browser; it is dropped and the pref is left
++// untouched. SetConfig additionally merges the incoming dictionary
++// over the registered defaults and clamps / validates every leaf,
++// so a partial or corrupt config (e.g. from JSON import) can never
++// be stored in a shape the panel or the NTP renderer cannot read
++// (audit C-12).
 +
 +#include "chrome/browser/ui/webui/side_panel/customize_chrome/lumo_ntp_customize_handler.h"
 +
++#include <algorithm>
 +#include <string>
++#include <string_view>
++#include <utility>
++#include <vector>
 +
++#include "base/feature_list.h"
 +#include "base/functional/bind.h"
-+#include "base/json/json_writer.h"
++#include "base/json/json_reader.h"
++#include "base/logging.h"
 +#include "base/values.h"
++#include "chrome/browser/lumo/lumo_debug_log.h"
 +#include "chrome/browser/lumo/lumo_ntp_config.h"
++#include "chrome/browser/ui/ui_features.h"
 +#include "chrome/common/pref_names.h"
 +#include "components/prefs/pref_service.h"
 +#include "components/version_info/version_info.h"
 +#include "content/public/browser/web_ui.h"
 +
++namespace {
++
++// The registered default config, parsed from the schema header
++// (patch 0050). Used as the merge base for SetConfig validation,
++// which also makes the header copy the single source the native
++// side actually reads. Returns an empty dict if parsing ever
++// fails; callers fall back to the stored pref in that case.
++base::DictValue DefaultConfig() {
++  std::optional<base::Value> parsed =
++      base::JSONReader::Read(lumo::kLumoNtpDefaultConfigJson);
++  if (parsed && parsed->is_dict()) {
++    return std::move(parsed->GetDict());
++  }
++  LOG(WARNING) << "Lumo NTP: default config JSON failed to parse";
++  lumo::debug::RecordMilestone(
++      "ntp-customize", lumo::debug::MilestonePhase::kFailed,
++      "default config JSON failed to parse");
++  return base::DictValue();
++}
++
++bool IsColorString(const std::string& value) {
++  // Only #rrggbb is accepted, matching what <input type="color">
++  // and the renderer's hexToRgba produce and consume.
++  if (value.size() != 7 || value[0] != '#') {
++    return false;
++  }
++  for (size_t i = 1; i < value.size(); ++i) {
++    const char c = value[i];
++    const bool hex = (c >= '0' && c <= '9') || (c >= 'a' && c <= 'f') ||
++                     (c >= 'A' && c <= 'F');
++    if (!hex) {
++      return false;
++    }
++  }
++  return true;
++}
++
++bool IsOneOf(const std::string& value,
++             std::initializer_list<std::string_view> options) {
++  for (const std::string_view option : options) {
++    if (value == option) {
++      return true;
++    }
++  }
++  return false;
++}
++
++void ClampNumber(base::DictValue& dict,
++                 const std::string& key,
++                 double min_value,
++                 double max_value) {
++  if (std::optional<double> number = dict.FindDouble(key)) {
++    dict.Set(key, std::clamp(*number, min_value, max_value));
++  }
++}
++
++void ValidateColor(base::DictValue& dict,
++                   const std::string& key,
++                   const base::DictValue& defaults) {
++  const std::string* value = dict.FindString(key);
++  if (value && !IsColorString(*value)) {
++    if (const std::string* fallback = defaults.FindString(key)) {
++      dict.Set(key, *fallback);
++    }
++  }
++}
++
++void ValidateEnum(base::DictValue& dict,
++                  const std::string& key,
++                  const base::DictValue& defaults,
++                  std::initializer_list<std::string_view> options) {
++  const std::string* value = dict.FindString(key);
++  if (value && !IsOneOf(*value, options)) {
++    if (const std::string* fallback = defaults.FindString(key)) {
++      dict.Set(key, *fallback);
++    }
++  }
++}
++
++// Merges `input` over `defaults` leaf by leaf: a leaf is taken
++// from the input only when it exists and has the same type as the
++// default leaf, so missing sections and wrong-typed values fall
++// back to the defaults instead of breaking the readers.
++base::DictValue MergeOverDefaults(const base::DictValue& input,
++                                  const base::DictValue& defaults) {
++  base::DictValue merged = defaults.Clone();
++  for (const auto& [key, default_value] : defaults) {
++    const base::Value* input_value = input.Find(key);
++    if (!input_value) {
++      continue;
++    }
++    if (default_value.is_dict() && input_value->is_dict()) {
++      merged.Set(key, MergeOverDefaults(input_value->GetDict(),
++                                        default_value.GetDict()));
++    } else if (input_value->type() == default_value.type()) {
++      merged.Set(key, input_value->Clone());
++    }
++  }
++  return merged;
++}
++
++void SanitizeSection(base::DictValue& config,
++                     const std::string& section,
++                     const base::DictValue& defaults) {
++  base::DictValue* dict = config.FindDict(section);
++  const base::DictValue* fallback = defaults.FindDict(section);
++  if (!dict || !fallback) {
++    return;
++  }
++  if (section == "background") {
++    ValidateEnum(*dict, "mode", *fallback,
++                 {"solid", "gradient", "pattern", "image"});
++    ValidateColor(*dict, "color", *fallback);
++    ValidateColor(*dict, "color2", *fallback);
++    ValidateColor(*dict, "overlayColor", *fallback);
++    ValidateEnum(*dict, "pattern", *fallback,
++                 {"none", "dots", "grid", "diagonal"});
++    ValidateEnum(*dict, "imageFit", *fallback, {"cover", "contain"});
++    ValidateEnum(*dict, "imagePosition", *fallback,
++                 {"center", "top", "bottom", "left", "right"});
++    ClampNumber(*dict, "gradientAngle", 0, 360);
++    ClampNumber(*dict, "darkness", 0, 100);
++    ClampNumber(*dict, "blur", 0, 40);
++    ClampNumber(*dict, "saturation", 0, 200);
++    ClampNumber(*dict, "overlayOpacity", 0, 100);
++  } else if (section == "clock") {
++    ValidateColor(*dict, "color", *fallback);
++    ValidateEnum(*dict, "dateFormat", *fallback,
++                 {"weekday-month-day", "full", "month-day"});
++    ValidateEnum(*dict, "align", *fallback, {"left", "center", "right"});
++    ClampNumber(*dict, "size", 24, 160);
++    ClampNumber(*dict, "opacity", 0, 100);
++    if (std::optional<double> weight = dict->FindDouble("weight");
++        weight && *weight != 100 && *weight != 300 && *weight != 500 &&
++        *weight != 700) {
++      if (std::optional<double> fb = fallback->FindDouble("weight")) {
++        dict->Set("weight", *fb);
++      }
++    }
++  } else if (section == "search") {
++    ValidateEnum(*dict, "engine", *fallback,
++                 {"default", "google", "bing", "duckduckgo", "yahoo_jp",
++                  "brave"});
++    ValidateEnum(*dict, "align", *fallback, {"left", "center", "right"});
++    ClampNumber(*dict, "width", 280, 900);
++    ClampNumber(*dict, "height", 36, 72);
++    ClampNumber(*dict, "radius", 0, 36);
++    ClampNumber(*dict, "bgOpacity", 0, 100);
++    ClampNumber(*dict, "blur", 0, 40);
++  } else if (section == "shortcuts") {
++    ValidateColor(*dict, "bgColor", *fallback);
++    ValidateColor(*dict, "labelColor", *fallback);
++    ClampNumber(*dict, "columns", 2, 10);
++    ClampNumber(*dict, "rows", 1, 6);
++    ClampNumber(*dict, "tileSize", 56, 160);
++    ClampNumber(*dict, "gap", 0, 48);
++    ClampNumber(*dict, "radius", 0, 48);
++    ClampNumber(*dict, "bgOpacity", 0, 100);
++    ClampNumber(*dict, "labelSize", 9, 20);
++    ClampNumber(*dict, "faviconSize", 16, 64);
++    // Items: keep only dictionaries, coerced to {title, url}
++    // strings so the renderer never meets a malformed tile.
++    base::ListValue items;
++    if (const base::ListValue* raw = dict->FindList("items")) {
++      for (const base::Value& entry : *raw) {
++        if (!entry.is_dict()) {
++          continue;
++        }
++        base::DictValue item;
++        const std::string* title = entry.GetDict().FindString("title");
++        const std::string* url = entry.GetDict().FindString("url");
++        item.Set("title", title ? *title : "");
++        item.Set("url", url ? *url : "https://");
++        items.Append(std::move(item));
++      }
++    }
++    dict->Set("items", std::move(items));
++  } else if (section == "layout") {
++    ValidateEnum(*dict, "verticalAlign", *fallback, {"top", "center"});
++    ValidateEnum(*dict, "density", *fallback,
++                 {"relaxed", "standard", "compact"});
++    ClampNumber(*dict, "maxWidth", 480, 1440);
++    ClampNumber(*dict, "gap", 0, 64);
++    ClampNumber(*dict, "fontScale", 80, 150);
++  } else if (section == "theme") {
++    ValidateEnum(*dict, "mode", *fallback, {"light", "dark", "system"});
++    ValidateColor(*dict, "accent", *fallback);
++  }
++}
++
++void SanitizeWidgets(base::DictValue& config,
++                     const base::DictValue& defaults) {
++  const base::ListValue* default_widgets = defaults.FindList("widgets");
++  base::ListValue* widgets = config.FindList("widgets");
++  if (!default_widgets || !widgets) {
++    return;
++  }
++  // Keep entries whose id is a known widget id, with the leaf
++  // types coerced; then append any known widget the input dropped,
++  // taken from the defaults, so the panel always lists all nine.
++  std::vector<std::string> seen;
++  base::ListValue kept;
++  for (const base::Value& entry : *widgets) {
++    if (!entry.is_dict()) {
++      continue;
++    }
++    const std::string* id = entry.GetDict().FindString("id");
++    if (!id) {
++      continue;
++    }
++    const base::DictValue* fallback = nullptr;
++    for (const base::Value& candidate : *default_widgets) {
++      if (!candidate.is_dict()) {
++        continue;
++      }
++      const std::string* candidate_id =
++          candidate.GetDict().FindString("id");
++      if (candidate_id && *candidate_id == *id) {
++        fallback = &candidate.GetDict();
++        break;
++      }
++    }
++    if (!fallback ||
++        std::find(seen.begin(), seen.end(), *id) != seen.end()) {
++      continue;
++    }
++    seen.push_back(*id);
++    base::DictValue widget = fallback->Clone();
++    if (std::optional<bool> enabled =
++            entry.GetDict().FindBool("enabled")) {
++      widget.Set("enabled", *enabled);
++    }
++    if (std::optional<double> order =
++            entry.GetDict().FindDouble("order")) {
++      widget.Set("order", *order);
++    }
++    if (std::optional<double> width =
++            entry.GetDict().FindDouble("width")) {
++      widget.Set("width", std::clamp(*width, 160.0, 640.0));
++    }
++    kept.Append(std::move(widget));
++  }
++  for (const base::Value& candidate : *default_widgets) {
++    if (!candidate.is_dict()) {
++      continue;
++    }
++    const std::string* id = candidate.GetDict().FindString("id");
++    if (id && std::find(seen.begin(), seen.end(), *id) == seen.end()) {
++      kept.Append(candidate.Clone());
++    }
++  }
++  config.Set("widgets", std::move(kept));
++}
++
++// Full SetConfig validation (audit C-12): merge over the defaults,
++// then clamp / validate the leaves of every section.
++base::DictValue SanitizeConfig(const base::DictValue& input) {
++  const base::DictValue defaults = DefaultConfig();
++  if (defaults.empty()) {
++    return input.Clone();
++  }
++  base::DictValue merged = MergeOverDefaults(input, defaults);
++  for (const char* section :
++       {"background", "clock", "search", "shortcuts", "layout", "theme"}) {
++    SanitizeSection(merged, section, defaults);
++  }
++  SanitizeWidgets(merged, defaults);
++  return merged;
++}
++
++// Extracts the JavaScript callback id from args[0]. Returns false
++// (and logs) when the message is malformed; the caller must then
++// simply drop the message instead of crashing.
++bool GetCallbackId(const base::ListValue& args,
++                   const char* handler_name,
++                   const base::Value** callback_id) {
++  if (args.size() != 1 || !args[0].is_string()) {
++    LOG(WARNING) << "Lumo NTP: " << handler_name
++                 << " called with malformed arguments (size="
++                 << args.size() << "), ignoring";
++    return false;
++  }
++  *callback_id = &args[0];
++  return true;
++}
++
++}  // namespace
++
 +LumoNtpCustomizeHandler::LumoNtpCustomizeHandler(PrefService* prefs)
-+    : prefs_(prefs) {}
++    : prefs_(prefs) {
++  // Lumo (patch 0054): handler creation is the NTP customize
++  // feature's init milestone (the handler is created when
++  // the customize-chrome side panel opens).
++  lumo::debug::RecordMilestone(
++      "ntp-customize", lumo::debug::MilestonePhase::kSucceeded,
++      prefs ? "handler created" : "handler created without prefs");
++}
 +
 +LumoNtpCustomizeHandler::~LumoNtpCustomizeHandler() = default;
 +
@@ -108,26 +421,39 @@ index 0000000..0000000
 +
 +void LumoNtpCustomizeHandler::HandleGetConfig(
 +    const base::ListValue& args) {
++  const base::Value* callback_id = nullptr;
++  if (!GetCallbackId(args, "HandleGetConfig", &callback_id) || !prefs_) {
++    return;
++  }
 +  AllowJavascript();
-+  CHECK_EQ(1U, args.size());
 +  const base::DictValue& config = prefs_->GetDict(prefs::kLumoNtpConfig);
-+  ResolveJavascriptCallback(args[0], base::Value(config.Clone()));
++  ResolveJavascriptCallback(*callback_id, base::Value(config.Clone()));
 +}
 +
 +void LumoNtpCustomizeHandler::HandleSetConfig(
 +    const base::ListValue& args) {
-+  // One dictionary write per edit: the NTP observes the same pref
-+  // and re-renders, which is the instant preview.
-+  CHECK_EQ(1U, args.size());
-+  const base::DictValue* dict = args[0].GetIfDict();
-+  if (!dict) {
++  // One validated dictionary write per edit. Open new tab pages
++  // re-fetch the config (focus / periodic refresh in patch 0052),
++  // which is what makes panel edits preview without a reload
++  // (audit C-14).
++  if (!prefs_) {
 +    return;
 +  }
-+  prefs_->SetDict(prefs::kLumoNtpConfig, dict->Clone());
++  if (args.size() != 1 || !args[0].is_dict()) {
++    LOG(WARNING) << "Lumo NTP: HandleSetConfig called with malformed "
++                    "arguments (size="
++                 << args.size() << "), ignoring";
++    return;
++  }
++  prefs_->SetDict(prefs::kLumoNtpConfig,
++                  SanitizeConfig(args[0].GetDict()));
 +}
 +
 +void LumoNtpCustomizeHandler::HandleResetConfig(
 +    const base::ListValue& args) {
++  if (!prefs_) {
++    return;
++  }
 +  prefs_->ClearPref(prefs::kLumoNtpConfig);
 +  prefs_->ClearPref(prefs::kLumoNtpMemo);
 +  prefs_->ClearPref(prefs::kLumoNtpTodos);
@@ -136,49 +462,109 @@ index 0000000..0000000
 +
 +void LumoNtpCustomizeHandler::HandleGetContent(
 +    const base::ListValue& args) {
++  const base::Value* callback_id = nullptr;
++  if (!GetCallbackId(args, "HandleGetContent", &callback_id) || !prefs_) {
++    return;
++  }
 +  AllowJavascript();
-+  CHECK_EQ(1U, args.size());
 +  base::DictValue content;
 +  content.Set("memo", prefs_->GetString(prefs::kLumoNtpMemo));
 +  content.Set("todos", prefs_->GetList(prefs::kLumoNtpTodos).Clone());
 +  content.Set("backgroundImage",
 +              prefs_->GetString(prefs::kLumoNtpBackgroundImage));
-+  ResolveJavascriptCallback(args[0], base::Value(std::move(content)));
++  ResolveJavascriptCallback(*callback_id, base::Value(std::move(content)));
 +}
 +
 +void LumoNtpCustomizeHandler::HandleSetMemo(
 +    const base::ListValue& args) {
-+  CHECK_EQ(1U, args.size());
-+  if (const std::string* memo = args[0].GetIfString()) {
-+    prefs_->SetString(prefs::kLumoNtpMemo, *memo);
++  if (!prefs_) {
++    return;
 +  }
++  if (args.size() != 1 || !args[0].is_string()) {
++    LOG(WARNING) << "Lumo NTP: HandleSetMemo called with malformed "
++                    "arguments (size="
++                 << args.size() << "), ignoring";
++    return;
++  }
++  prefs_->SetString(prefs::kLumoNtpMemo, args[0].GetString());
 +}
 +
 +void LumoNtpCustomizeHandler::HandleSetTodos(
 +    const base::ListValue& args) {
-+  CHECK_EQ(1U, args.size());
-+  if (const base::ListValue* todos = args[0].GetIfList()) {
-+    prefs_->SetList(prefs::kLumoNtpTodos, todos->Clone());
++  if (!prefs_) {
++    return;
 +  }
++  if (args.size() != 1 || !args[0].is_list()) {
++    LOG(WARNING) << "Lumo NTP: HandleSetTodos called with malformed "
++                    "arguments (size="
++                 << args.size() << "), ignoring";
++    return;
++  }
++  // Keep only well-formed {text: string, done: bool} entries so a
++  // corrupt list can never break the NTP renderer (audit C-12).
++  base::ListValue todos;
++  for (const base::Value& entry : args[0].GetList()) {
++    if (!entry.is_dict()) {
++      continue;
++    }
++    const std::string* text = entry.GetDict().FindString("text");
++    if (!text) {
++      continue;
++    }
++    base::DictValue todo;
++    todo.Set("text", *text);
++    todo.Set("done", entry.GetDict().FindBool("done").value_or(false));
++    todos.Append(std::move(todo));
++    if (todos.size() >= 500) {
++      break;
++    }
++  }
++  prefs_->SetList(prefs::kLumoNtpTodos, std::move(todos));
 +}
 +
 +void LumoNtpCustomizeHandler::HandleSetBackgroundImage(
 +    const base::ListValue& args) {
-+  CHECK_EQ(1U, args.size());
-+  if (const std::string* image = args[0].GetIfString()) {
-+    prefs_->SetString(prefs::kLumoNtpBackgroundImage, *image);
++  if (!prefs_) {
++    return;
 +  }
++  if (args.size() != 1 || !args[0].is_string()) {
++    LOG(WARNING) << "Lumo NTP: HandleSetBackgroundImage called with "
++                    "malformed arguments (size="
++                 << args.size() << "), ignoring";
++    return;
++  }
++  const std::string& image = args[0].GetString();
++  // Only local image data URLs from the panel's file picker are
++  // stored; anything else (or an oversized payload) is dropped.
++  constexpr size_t kMaxBackgroundImageBytes = 16 * 1024 * 1024;
++  if (!image.starts_with("data:image/") ||
++      image.size() > kMaxBackgroundImageBytes) {
++    LOG(WARNING) << "Lumo NTP: HandleSetBackgroundImage rejected a "
++                    "non-image or oversized payload (size="
++                 << image.size() << "), ignoring";
++    return;
++  }
++  prefs_->SetString(prefs::kLumoNtpBackgroundImage, image);
 +}
 +
 +void LumoNtpCustomizeHandler::HandleGetLumoInfo(
 +    const base::ListValue& args) {
++  const base::Value* callback_id = nullptr;
++  if (!GetCallbackId(args, "HandleGetLumoInfo", &callback_id)) {
++    return;
++  }
 +  AllowJavascript();
-+  CHECK_EQ(1U, args.size());
 +  base::DictValue info;
 +  info.Set("product", "Lumo");
 +  info.Set("version", version_info::GetVersionNumber());
 +  info.Set("chromiumVersion", version_info::GetVersionNumber());
-+  ResolveJavascriptCallback(args[0], base::Value(std::move(info)));
++  // Audit S-05: the kLumoNtpCustomize feature gates the Lumo NTP
++  // UI. The panel section and the NTP renderer read this flag and
++  // hide themselves (falling back to the standard NTP) when the
++  // feature is off.
++  info.Set("ntpCustomizeEnabled",
++           base::FeatureList::IsEnabled(features::kLumoNtpCustomize));
++  ResolveJavascriptCallback(*callback_id, base::Value(std::move(info)));
 +}
 diff --git a/chrome/browser/ui/webui/side_panel/customize_chrome/customize_chrome_ui.cc b/chrome/browser/ui/webui/side_panel/customize_chrome/customize_chrome_ui.cc
 index 9cb5428..a3dd335 100644
@@ -198,22 +584,88 @@ new file mode 100644
 index 0000000..0000000
 --- /dev/null
 +++ b/chrome/browser/resources/side_panel/customize_chrome/lumo_ntp_section.ts
-@@ -100,0 +100,212 @@
+@@ -100,0 +100,471 @@
 +// Copyright 2026 The Lumo Authors
 +// Lumo NTP customization (patch 0051, task 38): the
-+// "Lumo \u3092\u30ab\u30b9\u30bf\u30de\u30a4\u30ba" section inside the
-+// standard Customize Chrome side panel. Every control edits the
-+// lumo.ntp.config dictionary pref through the native handler; the
-+// new tab page observes the same pref, so edits preview instantly.
-+// No network access anywhere in this file.
++// "Lumo をカスタマイズ" section inside the standard
++// Customize Chrome side panel. Every control edits the
++// lumo.ntp.config dictionary pref through the native handler;
++// open new tab pages re-fetch the same pref, so edits preview
++// without a reload. No network access anywhere in this file.
++//
++// Controls are standard cr elements (cr-toggle / cr-slider /
++// cr-button) plus native selects and inputs styled with the
++// standard md-select idiom. Handlers read the native event's
++// currentTarget (data-path / data-index attributes and the
++// element's checked / value properties); no CustomEvent detail
++// is involved (audit C-09).
++
++import 'chrome://resources/cr_elements/cr_button/cr_button.js';
++import 'chrome://resources/cr_elements/cr_slider/cr_slider.js';
++import 'chrome://resources/cr_elements/cr_toggle/cr_toggle.js';
 +
 +import {CrLitElement} from 'chrome://resources/lit/v3_0/lit.rollup.js';
 +
 +import {getCss} from './lumo_ntp_section.css.js';
 +import {getHtml} from './lumo_ntp_section.html.js';
++import {LUMO_NTP_PRESETS} from './lumo_ntp_presets.js';
 +
 +interface LumoNtpConfig {
 +  [key: string]: unknown;
++}
++
++interface WidgetRow {
++  index: number,
++  id: string,
++  label: string,
++  enabled: boolean,
++  width: number,
++}
++
++interface ShortcutRow {
++  index: number,
++  title: string,
++  url: string,
++}
++
++const WIDGET_LABELS: Record<string, string> = {
++  clock: '時計',
++  calendar: 'カレンダー',
++  bookmarks: 'ブックマーク',
++  recently_closed: '最近閉じたタブ',
++  downloads: 'ダウンロード状況',
++  memo: 'メモ',
++  todo: 'ToDo',
++  open_tabs: '開いているタブ',
++  lumo_info: 'Lumo 情報',
++};
++
++type ControlElement = HTMLElement&{
++  checked?: boolean,
++  value?: string|number,
++};
++
++function isPlainObject(value: unknown): value is Record<string, unknown> {
++  return typeof value === 'object' && value !== null &&
++      !Array.isArray(value);
++}
++
++// Deep-merges `overlay` onto `base`: overlay leaves win when both
++// sides agree on the shape, missing or mistyped leaves keep the
++// base value. Used so an imported JSON with missing sections can
++// never replace the stored config with a partial one (audit
++// C-12); the native handler validates again on top of this.
++function mergeConfig(base: unknown, overlay: unknown): unknown {
++  if (isPlainObject(base) && isPlainObject(overlay)) {
++    const merged: Record<string, unknown> = {...base};
++    for (const key of Object.keys(base)) {
++      if (key in overlay) {
++        merged[key] = mergeConfig(base[key], overlay[key]);
++      }
++    }
++    return merged;
++  }
++  return overlay === undefined ? base : overlay;
 +}
 +
 +export class LumoNtpSectionElement extends CrLitElement {
@@ -243,25 +695,40 @@ index 0000000..0000000
 +    super.connectedCallback();
 +    chrome.send('lumoNtpGetConfig', [this.resolveConfig_.bind(this)]);
 +    chrome.send('lumoNtpGetContent', [this.resolveContent_.bind(this)]);
++    chrome.send('lumoNtpGetLumoInfo', [this.resolveInfo_.bind(this)]);
 +  }
 +
 +  private resolveConfig_(config: LumoNtpConfig) {
-+    this.config_ = config;
++    this.config_ = isPlainObject(config) ? config : {};
 +    this.requestUpdate();
 +  }
 +
 +  private resolveContent_(content: {memo: string}) {
-+    this.memo_ = content.memo;
++    this.memo_ = typeof content?.memo === 'string' ? content.memo : '';
++  }
++
++  private resolveInfo_(info: {ntpCustomizeEnabled?: boolean}) {
++    // Audit S-05: when the kLumoNtpCustomize feature is off, the
++    // whole section hides itself and the standard panel is all
++    // that remains.
++    if (info && info.ntpCustomizeEnabled === false) {
++      this.style.display = 'none';
++    }
 +  }
 +
 +  // One write per edit: a deep-cloned dictionary with one leaf
-+  // replaced, sent as a single pref write.
++  // replaced, sent as a single pref write. Missing intermediate
++  // nodes are created instead of throwing, so a partial config
++  // can never break the panel (audit C-12).
 +  protected setPath_(path: string, value: unknown) {
 +    const next: LumoNtpConfig =
-+        JSON.parse(JSON.stringify(this.config_)) as LumoNtpConfig;
++        JSON.parse(JSON.stringify(this.config_ ?? {})) as LumoNtpConfig;
 +    const keys = path.split('.');
 +    let node: Record<string, unknown> = next as Record<string, unknown>;
 +    for (const key of keys.slice(0, -1)) {
++      if (!isPlainObject(node[key])) {
++        node[key] = {};
++      }
 +      node = node[key] as Record<string, unknown>;
 +    }
 +    node[keys[keys.length - 1]!] = value;
@@ -273,33 +740,60 @@ index 0000000..0000000
 +  protected getPath_(path: string): unknown {
 +    let node: unknown = this.config_;
 +    for (const key of path.split('.')) {
-+      node = (node as Record<string, unknown>)?.[key];
++      if (!isPlainObject(node) && !Array.isArray(node)) {
++        return undefined;
++      }
++      node = (node as Record<string, unknown>)[key];
 +    }
 +    return node;
 +  }
 +
-+  protected onToggleChange_(e: CustomEvent<{path: string, checked: boolean}>) {
-+    this.setPath_(e.detail.path, e.detail.checked);
++  // All control handlers share one shape: the event's
++  // currentTarget carries data-path (or data-index / data-field)
++  // and the current checked / value. Any malformed target is a
++  // no-op rather than an exception.
++  private controlTarget_(e: Event): ControlElement|null {
++    const el = e.currentTarget as ControlElement|null;
++    return el && el.dataset ? el : null;
 +  }
 +
-+  protected onNumberInput_(e: CustomEvent<{path: string, value: string}>) {
-+    this.setPath_(e.detail.path, Number(e.detail.value));
++  protected onToggleChange_(e: Event) {
++    const el = this.controlTarget_(e);
++    if (el?.dataset['path']) {
++      this.setPath_(el.dataset['path'], Boolean(el.checked));
++    }
 +  }
 +
-+  protected onNumberChange_(e: CustomEvent<{path: string, value: string}>) {
-+    this.setPath_(e.detail.path, Number(e.detail.value));
++  protected onNumberChange_(e: Event) {
++    const el = this.controlTarget_(e);
++    if (el?.dataset['path']) {
++      this.setPath_(el.dataset['path'], Number(el.value));
++    }
 +  }
 +
-+  protected onTextChange_(e: CustomEvent<{path: string, value: string}>) {
-+    this.setPath_(e.detail.path, e.detail.value);
++  protected onNumberCrSliderValueChanged_(e: Event) {
++    const el = this.controlTarget_(e);
++    if (el?.dataset['path']) {
++      this.setPath_(el.dataset['path'], Number(el.value));
++    }
 +  }
 +
-+  protected onColorInput_(e: CustomEvent<{path: string, value: string}>) {
-+    this.setPath_(e.detail.path, e.detail.value);
++  protected onTextChange_(e: Event) {
++    const el = this.controlTarget_(e);
++    if (el?.dataset['path']) {
++      this.setPath_(el.dataset['path'], String(el.value ?? ''));
++    }
++  }
++
++  protected onColorInput_(e: Event) {
++    const el = this.controlTarget_(e);
++    if (el?.dataset['path']) {
++      this.setPath_(el.dataset['path'], String(el.value ?? ''));
++    }
 +  }
 +
 +  protected onImageFileChange_(e: Event) {
-+    const input = e.target as HTMLInputElement;
++    const input = e.currentTarget as HTMLInputElement;
 +    const file = input.files?.[0];
 +    if (!file) {
 +      return;
@@ -312,13 +806,12 @@ index 0000000..0000000
 +    reader.readAsDataURL(file);
 +  }
 +
-+  protected onPresetChange_(e: CustomEvent<{value: string}>) {
-+    const presets =
-+        (window as unknown as {LUMO_NTP_PRESETS: Record<string, unknown>})
-+            .LUMO_NTP_PRESETS;
-+    const preset = presets[e.detail.value];
-+    if (preset) {
-+      this.config_ = JSON.parse(JSON.stringify(preset)) as LumoNtpConfig;
++  protected onPresetChange_(e: Event) {
++    const el = this.controlTarget_(e);
++    const preset = el ? LUMO_NTP_PRESETS[String(el.value ?? '')] : undefined;
++    if (isPlainObject(preset)) {
++      this.config_ =
++          JSON.parse(JSON.stringify(preset)) as LumoNtpConfig;
 +      chrome.send('lumoNtpSetConfig', [this.config_]);
 +      this.requestUpdate();
 +    }
@@ -336,20 +829,23 @@ index 0000000..0000000
 +  }
 +
 +  protected onImportChange_(e: Event) {
-+    const input = e.target as HTMLInputElement;
++    const input = e.currentTarget as HTMLInputElement;
 +    const file = input.files?.[0];
 +    if (!file) {
 +      return;
 +    }
 +    file.text().then(text => {
 +      try {
-+        const parsed = JSON.parse(text) as LumoNtpConfig;
-+        if (typeof parsed !== 'object' || parsed === null ||
-+            !('background' in parsed)) {
++        const parsed = JSON.parse(text) as unknown;
++        if (!isPlainObject(parsed) || !('background' in parsed)) {
 +          return;
 +        }
-+        this.config_ = parsed;
-+        chrome.send('lumoNtpSetConfig', [parsed]);
++        // Merge over the current config so missing sections are
++        // filled from known-good values before the write; the
++        // native handler merges over the defaults again and
++        // clamps / validates every leaf (audit C-12).
++        this.config_ = mergeConfig(this.config_, parsed) as LumoNtpConfig;
++        chrome.send('lumoNtpSetConfig', [this.config_]);
 +        this.requestUpdate();
 +      } catch {
 +        // Invalid JSON: leave the current config untouched.
@@ -363,43 +859,192 @@ index 0000000..0000000
 +  }
 +
 +  protected onShortcutAddClick_() {
-+    const items = [...(this.getPath_('shortcuts.items') as unknown[])];
++    const items = this.shortcutRows_()
++                      .map(row => ({title: row.title, url: row.url}));
 +    items.push({title: '', url: 'https://'});
 +    this.setPath_('shortcuts.items', items);
 +  }
 +
++  protected onShortcutRemoveClick_(e: Event) {
++    const el = this.controlTarget_(e);
++    const index = Number(el?.dataset['index']);
++    if (Number.isInteger(index)) {
++      this.onShortcutRemove_(index);
++    }
++  }
++
 +  protected onShortcutRemove_(index: number) {
-+    const items = [...(this.getPath_('shortcuts.items') as unknown[])];
++    const items = this.shortcutRows_()
++                      .map(row => ({title: row.title, url: row.url}));
++    if (index < 0 || index >= items.length) {
++      return;
++    }
 +    items.splice(index, 1);
 +    this.setPath_('shortcuts.items', items);
 +  }
 +
-+  // Drag reorder for shortcut items and widgets: HTML5 drag events
-+  // swap the dragged entry with the drop target, then one write.
++  // Shortcut title / URL editing lives in this panel (audit
++  // C-16): each row is two text inputs bound through
++  // data-index + data-field, plus a remove button.
++  protected onShortcutFieldChange_(e: Event) {
++    const el = this.controlTarget_(e);
++    const index = Number(el?.dataset['index']);
++    const field = el?.dataset['field'];
++    if (!Number.isInteger(index) ||
++        (field !== 'title' && field !== 'url')) {
++      return;
++    }
++    const items = this.shortcutRows_()
++                      .map(row => ({title: row.title, url: row.url}));
++    if (index < 0 || index >= items.length) {
++      return;
++    }
++    items[index]![field] = String(el!.value ?? '');
++    this.setPath_('shortcuts.items', items);
++  }
++
++  protected shortcutRows_(): ShortcutRow[] {
++    const items = this.getPath_('shortcuts.items');
++    if (!Array.isArray(items)) {
++      return [];
++    }
++    const rows: ShortcutRow[] = [];
++    items.forEach((item, index) => {
++      if (isPlainObject(item)) {
++        rows.push({
++          index,
++          title: typeof item['title'] === 'string' ? item['title'] : '',
++          url: typeof item['url'] === 'string' ? item['url'] : '',
++        });
++      }
++    });
++    return rows;
++  }
++
++  protected widgetRows_(): WidgetRow[] {
++    const widgets = this.getPath_('widgets');
++    if (!Array.isArray(widgets)) {
++      return [];
++    }
++    const rows: WidgetRow[] = [];
++    widgets.forEach((widget, index) => {
++      if (!isPlainObject(widget) ||
++          typeof widget['id'] !== 'string') {
++        return;
++      }
++      const id = widget['id'] as string;
++      rows.push({
++        index,
++        id,
++        label: WIDGET_LABELS[id] ?? id,
++        enabled: Boolean(widget['enabled']),
++        width: typeof widget['width'] === 'number' ? widget['width'] :
++                                                      320,
++      });
++    });
++    return rows.sort((a, b) => a.index - b.index);
++  }
++
++  protected onWidgetToggleChange_(e: Event) {
++    const el = this.controlTarget_(e);
++    const index = Number(el?.dataset['index']);
++    if (Number.isInteger(index)) {
++      this.onWidgetToggle_(index, Boolean(el!.checked));
++    }
++  }
++
++  protected onWidgetWidthCrSliderValueChanged_(e: Event) {
++    const el = this.controlTarget_(e);
++    const index = Number(el?.dataset['index']);
++    if (Number.isInteger(index)) {
++      this.onWidgetWidth_(index, String(el!.value ?? ''));
++    }
++  }
++
++  protected onWidgetToggle_(index: number, checked: boolean) {
++    const raw = this.getPath_('widgets');
++    if (!Array.isArray(raw) || index < 0 || index >= raw.length) {
++      return;
++    }
++    const widgets =
++        JSON.parse(JSON.stringify(raw)) as Array<Record<string, unknown>>;
++    if (isPlainObject(widgets[index])) {
++      widgets[index]!['enabled'] = checked;
++      this.setPath_('widgets', widgets);
++    }
++  }
++
++  protected onWidgetWidth_(index: number, value: string) {
++    const raw = this.getPath_('widgets');
++    if (!Array.isArray(raw) || index < 0 || index >= raw.length) {
++      return;
++    }
++    const widgets =
++        JSON.parse(JSON.stringify(raw)) as Array<Record<string, unknown>>;
++    if (isPlainObject(widgets[index])) {
++      widgets[index]!['width'] = Number(value);
++      this.setPath_('widgets', widgets);
++    }
++  }
++
++  // Drag reorder for shortcut items and widgets: the dragged
++  // row's index travels in the drag data, the drop target's index
++  // is on the row element, then one write persists the new order.
++  protected onWidgetDragstart_(e: Event) {
++    const el = e.currentTarget as HTMLElement;
++    (e as DragEvent).dataTransfer?.setData(
++        'text/plain', el.dataset['index'] ?? '');
++  }
++
++  protected onWidgetDragover_(e: Event) {
++    e.preventDefault();
++  }
++
++  protected onWidgetDrop_(e: Event) {
++    e.preventDefault();
++    const el = e.currentTarget as HTMLElement;
++    const from =
++        Number((e as DragEvent).dataTransfer?.getData('text/plain'));
++    const to = Number(el.dataset['index']);
++    if (Number.isInteger(from) && Number.isInteger(to)) {
++      this.onListDrop_('widgets', from, to);
++    }
++  }
++
++  protected onShortcutDragstart_(e: Event) {
++    const el = e.currentTarget as HTMLElement;
++    (e as DragEvent).dataTransfer?.setData(
++        'text/plain', el.dataset['index'] ?? '');
++  }
++
++  protected onShortcutDragover_(e: Event) {
++    e.preventDefault();
++  }
++
++  protected onShortcutDrop_(e: Event) {
++    e.preventDefault();
++    const el = e.currentTarget as HTMLElement;
++    const from =
++        Number((e as DragEvent).dataTransfer?.getData('text/plain'));
++    const to = Number(el.dataset['index']);
++    if (Number.isInteger(from) && Number.isInteger(to)) {
++      this.onListDrop_('shortcuts.items', from, to);
++    }
++  }
++
 +  protected onListDrop_(path: string, from: number, to: number) {
-+    const items = [...(this.getPath_(path) as unknown[])];
++    const raw = this.getPath_(path);
++    if (!Array.isArray(raw) || from === to || from < 0 || to < 0 ||
++        from >= raw.length || to >= raw.length) {
++      return;
++    }
++    const items = JSON.parse(JSON.stringify(raw)) as unknown[];
 +    const [moved] = items.splice(from, 1);
 +    items.splice(to, 0, moved);
 +    if (path === 'widgets') {
 +      (items as Array<{order: number}>).forEach((w, i) => w.order = i);
 +    }
 +    this.setPath_(path, items);
-+  }
-+
-+  protected onWidgetToggle_(index: number, checked: boolean) {
-+    const widgets =
-+        JSON.parse(JSON.stringify(this.getPath_('widgets'))) as
-+        Array<Record<string, unknown>>;
-+    widgets[index]!['enabled'] = checked;
-+    this.setPath_('widgets', widgets);
-+  }
-+
-+  protected onWidgetWidth_(index: number, value: string) {
-+    const widgets =
-+        JSON.parse(JSON.stringify(this.getPath_('widgets'))) as
-+        Array<Record<string, unknown>>;
-+    widgets[index]!['width'] = Number(value);
-+    this.setPath_('widgets', widgets);
 +  }
 +}
 +
@@ -416,12 +1061,17 @@ new file mode 100644
 index 0000000..0000000
 --- /dev/null
 +++ b/chrome/browser/resources/side_panel/customize_chrome/lumo_ntp_section.html.ts
-@@ -100,0 +100,276 @@
+@@ -100,0 +100,531 @@
 +// Copyright 2026 The Lumo Authors
 +// Lumo NTP customization (patch 0051, task 38): card sections in
-+// the standard Customize Chrome idiom. Controls are data-bound to
-+// config paths; the element's handlers turn every edit into one
-+// lumoNtpSetConfig write (instant preview on the new tab page).
++// the standard Customize Chrome idiom (design D-05). Controls are
++// cr elements where Chromium has them (cr-toggle for switches,
++// cr-slider for ranges, cr-button for actions), native selects
++// with the standard md-select styling, native color inputs in
++// picker rows, and cr-styled text inputs. Every control carries
++// data-path (or data-index / data-field for list rows) and the
++// element's handlers read the value from the event's
++// currentTarget, so every control is live (audit C-09).
 +
 +import {html} from 'chrome://resources/lit/v3_0/lit.rollup.js';
 +
@@ -432,65 +1082,89 @@ index 0000000..0000000
 +<div class="lumo-section">
 +  <div class="lumo-card">
 +    <div class="lumo-card-title">Lumo をカスタマイズ</div>
-+    <label>プリセット
-+      <select id="preset"
++    <div class="lumo-row">
++      <span>プリセット</span>
++      <select id="preset" class="md-select"
 +          @change="${this.onPresetChange_}">
 +        <option value="default">標準</option>
 +        <option value="minimal">ミニマル</option>
 +        <option value="focus">集中（ダーク）</option>
 +        <option value="colorful">カラフル</option>
 +      </select>
-+    </label>
-+    <div class="lumo-row">
-+      <button @click="${this.onExportClick_}">エクスポート</button>
-+      <label class="lumo-file">インポート
-+        <input type="file" accept="application/json"
++    </div>
++    <div class="lumo-actions">
++      <cr-button @click="${this.onExportClick_}">エクスポート</cr-button>
++      <label class="lumo-import">インポート
++        <input type="file" accept="application/json" class="lumo-file-input"
 +            @change="${this.onImportChange_}">
 +      </label>
-+      <button @click="${this.onResetClick_}">リセット</button>
++      <cr-button @click="${this.onResetClick_}">リセット</cr-button>
 +    </div>
 +  </div>
 +
 +  <div class="lumo-card">
 +    <div class="lumo-card-title">背景</div>
-+    <label>種類
-+      <select data-path="background.mode"
++    <div class="lumo-row">
++      <span>種類</span>
++      <select class="md-select" data-path="background.mode"
++          .value="${String(this.getPath_('background.mode') ?? 'solid')}"
 +          @change="${this.onTextChange_}">
 +        <option value="solid">単色</option>
 +        <option value="gradient">グラデーション</option>
 +        <option value="pattern">柄</option>
 +        <option value="image">画像</option>
 +      </select>
-+    </label>
-+    <label>色 <input type="color" data-path="background.color"
-+        @input="${this.onColorInput_}"></label>
-+    <label>色 2 <input type="color" data-path="background.color2"
-+        @input="${this.onColorInput_}"></label>
-+    <label>角度 <input type="range" min="0" max="360"
-+        data-path="background.gradientAngle"
-+        @input="${this.onNumberInput_}"></label>
-+    <label>柄
-+      <select data-path="background.pattern"
++    </div>
++    <div class="lumo-row">
++      <span>色</span>
++      <input type="color" data-path="background.color"
++          .value="${String(this.getPath_('background.color') ?? '#ffffff')}"
++          @input="${this.onColorInput_}">
++    </div>
++    <div class="lumo-row">
++      <span>色 2</span>
++      <input type="color" data-path="background.color2"
++          .value="${String(this.getPath_('background.color2') ?? '#00bcd4')}"
++          @input="${this.onColorInput_}">
++    </div>
++    <div class="lumo-row">
++      <span>角度</span>
++      <cr-slider data-path="background.gradientAngle" min="0" max="360"
++          .value="${Number(this.getPath_('background.gradientAngle') ?? 135)}"
++          @cr-slider-value-changed="${this.onNumberCrSliderValueChanged_}">
++      </cr-slider>
++    </div>
++    <div class="lumo-row">
++      <span>柄</span>
++      <select class="md-select" data-path="background.pattern"
++          .value="${String(this.getPath_('background.pattern') ?? 'none')}"
 +          @change="${this.onTextChange_}">
 +        <option value="none">なし</option>
 +        <option value="dots">ドット</option>
 +        <option value="grid">格子</option>
 +        <option value="diagonal">斜線</option>
 +      </select>
-+    </label>
-+    <label class="lumo-file">ローカル画像
-+      <input type="file" accept="image/*"
-+          @change="${this.onImageFileChange_}">
-+    </label>
-+    <label>フィット
-+      <select data-path="background.imageFit"
++    </div>
++    <div class="lumo-row">
++      <span>ローカル画像</span>
++      <label class="lumo-import">ファイルを選択
++        <input type="file" accept="image/*" class="lumo-file-input"
++            @change="${this.onImageFileChange_}">
++      </label>
++    </div>
++    <div class="lumo-row">
++      <span>フィット</span>
++      <select class="md-select" data-path="background.imageFit"
++          .value="${String(this.getPath_('background.imageFit') ?? 'cover')}"
 +          @change="${this.onTextChange_}">
 +        <option value="cover">全体を覆う</option>
 +        <option value="contain">全体を表示</option>
 +      </select>
-+    </label>
-+    <label>位置
-+      <select data-path="background.imagePosition"
++    </div>
++    <div class="lumo-row">
++      <span>位置</span>
++      <select class="md-select" data-path="background.imagePosition"
++          .value="${String(this.getPath_('background.imagePosition') ?? 'center')}"
 +          @change="${this.onTextChange_}">
 +        <option value="center">中央</option>
 +        <option value="top">上</option>
@@ -498,91 +1172,181 @@ index 0000000..0000000
 +        <option value="left">左</option>
 +        <option value="right">右</option>
 +      </select>
-+    </label>
-+    <label>繰り返し <input type="checkbox"
-+        data-path="background.imageRepeat"
-+        @change="${this.onToggleChange_}"></label>
-+    <label>暗さ <input type="range" min="0" max="100"
-+        data-path="background.darkness"
-+        @input="${this.onNumberInput_}"></label>
-+    <label>ぼかし <input type="range" min="0" max="40"
-+        data-path="background.blur"
-+        @input="${this.onNumberInput_}"></label>
-+    <label>彩度 <input type="range" min="0" max="200"
-+        data-path="background.saturation"
-+        @input="${this.onNumberInput_}"></label>
-+    <label>オーバーレイ色 <input type="color"
-+        data-path="background.overlayColor"
-+        @input="${this.onColorInput_}"></label>
-+    <label>オーバーレイの濃さ <input type="range" min="0" max="100"
-+        data-path="background.overlayOpacity"
-+        @input="${this.onNumberInput_}"></label>
++    </div>
++    <div class="lumo-row">
++      <span>繰り返し</span>
++      <cr-toggle data-path="background.imageRepeat"
++          ?checked="${Boolean(this.getPath_('background.imageRepeat'))}"
++          @change="${this.onToggleChange_}"></cr-toggle>
++    </div>
++    <div class="lumo-row">
++      <span>暗さ</span>
++      <cr-slider data-path="background.darkness" min="0" max="100"
++          .value="${Number(this.getPath_('background.darkness') ?? 0)}"
++          @cr-slider-value-changed="${this.onNumberCrSliderValueChanged_}">
++      </cr-slider>
++    </div>
++    <div class="lumo-row">
++      <span>ぼかし</span>
++      <cr-slider data-path="background.blur" min="0" max="40"
++          .value="${Number(this.getPath_('background.blur') ?? 0)}"
++          @cr-slider-value-changed="${this.onNumberCrSliderValueChanged_}">
++      </cr-slider>
++    </div>
++    <div class="lumo-row">
++      <span>彩度</span>
++      <cr-slider data-path="background.saturation" min="0" max="200"
++          .value="${Number(this.getPath_('background.saturation') ?? 100)}"
++          @cr-slider-value-changed="${this.onNumberCrSliderValueChanged_}">
++      </cr-slider>
++    </div>
++    <div class="lumo-row">
++      <span>オーバーレイ色</span>
++      <input type="color" data-path="background.overlayColor"
++          .value="${String(this.getPath_('background.overlayColor') ?? '#000000')}"
++          @input="${this.onColorInput_}">
++    </div>
++    <div class="lumo-row">
++      <span>オーバーレイの濃さ</span>
++      <cr-slider data-path="background.overlayOpacity" min="0" max="100"
++          .value="${Number(this.getPath_('background.overlayOpacity') ?? 0)}"
++          @cr-slider-value-changed="${this.onNumberCrSliderValueChanged_}">
++      </cr-slider>
++    </div>
 +  </div>
 +
 +  <div class="lumo-card">
 +    <div class="lumo-card-title">時計・日付</div>
-+    <label>表示 <input type="checkbox" data-path="clock.enabled"
-+        @change="${this.onToggleChange_}"></label>
-+    <label>24 時間表示 <input type="checkbox"
-+        data-path="clock.format24h"
-+        @change="${this.onToggleChange_}"></label>
-+    <label>秒表示 <input type="checkbox" data-path="clock.showSeconds"
-+        @change="${this.onToggleChange_}"></label>
-+    <label>サイズ <input type="range" min="24" max="160"
-+        data-path="clock.size" @input="${this.onNumberInput_}"></label>
-+    <label>太さ
-+      <select data-path="clock.weight" @change="${this.onNumberChange_}">
++    <div class="lumo-row">
++      <span>表示</span>
++      <cr-toggle data-path="clock.enabled"
++          ?checked="${Boolean(this.getPath_('clock.enabled'))}"
++          @change="${this.onToggleChange_}"></cr-toggle>
++    </div>
++    <div class="lumo-row">
++      <span>24 時間表示</span>
++      <cr-toggle data-path="clock.format24h"
++          ?checked="${Boolean(this.getPath_('clock.format24h'))}"
++          @change="${this.onToggleChange_}"></cr-toggle>
++    </div>
++    <div class="lumo-row">
++      <span>秒表示</span>
++      <cr-toggle data-path="clock.showSeconds"
++          ?checked="${Boolean(this.getPath_('clock.showSeconds'))}"
++          @change="${this.onToggleChange_}"></cr-toggle>
++    </div>
++    <div class="lumo-row">
++      <span>サイズ</span>
++      <cr-slider data-path="clock.size" min="24" max="160"
++          .value="${Number(this.getPath_('clock.size') ?? 64)}"
++          @cr-slider-value-changed="${this.onNumberCrSliderValueChanged_}">
++      </cr-slider>
++    </div>
++    <div class="lumo-row">
++      <span>太さ</span>
++      <select class="md-select" data-path="clock.weight"
++          .value="${String(this.getPath_('clock.weight') ?? 300)}"
++          @change="${this.onNumberChange_}">
 +        <option value="100">細い</option>
 +        <option value="300">標準</option>
 +        <option value="500">中</option>
 +        <option value="700">太い</option>
 +      </select>
-+    </label>
-+    <label>日付を表示 <input type="checkbox" data-path="clock.showDate"
-+        @change="${this.onToggleChange_}"></label>
-+    <label>日付の書式
-+      <select data-path="clock.dateFormat" @change="${this.onTextChange_}">
++    </div>
++    <div class="lumo-row">
++      <span>日付を表示</span>
++      <cr-toggle data-path="clock.showDate"
++          ?checked="${Boolean(this.getPath_('clock.showDate'))}"
++          @change="${this.onToggleChange_}"></cr-toggle>
++    </div>
++    <div class="lumo-row">
++      <span>日付の書式</span>
++      <select class="md-select" data-path="clock.dateFormat"
++          .value="${String(this.getPath_('clock.dateFormat') ?? 'weekday-month-day')}"
++          @change="${this.onTextChange_}">
 +        <option value="weekday-month-day">曜日・月日</option>
 +        <option value="full">年月日・曜日</option>
 +        <option value="month-day">月日のみ</option>
 +      </select>
-+    </label>
-+    <label>配置
-+      <select data-path="clock.align" @change="${this.onTextChange_}">
++    </div>
++    <div class="lumo-row">
++      <span>配置</span>
++      <select class="md-select" data-path="clock.align"
++          .value="${String(this.getPath_('clock.align') ?? 'center')}"
++          @change="${this.onTextChange_}">
 +        <option value="left">左</option>
 +        <option value="center">中央</option>
 +        <option value="right">右</option>
 +      </select>
-+    </label>
-+    <label>色 <input type="color" data-path="clock.color"
-+        @input="${this.onColorInput_}"></label>
-+    <label>不透明度 <input type="range" min="0" max="100"
-+        data-path="clock.opacity" @input="${this.onNumberInput_}"></label>
++    </div>
++    <div class="lumo-row">
++      <span>色</span>
++      <input type="color" data-path="clock.color"
++          .value="${String(this.getPath_('clock.color') ?? '#202124')}"
++          @input="${this.onColorInput_}">
++    </div>
++    <div class="lumo-row">
++      <span>不透明度</span>
++      <cr-slider data-path="clock.opacity" min="0" max="100"
++          .value="${Number(this.getPath_('clock.opacity') ?? 100)}"
++          @cr-slider-value-changed="${this.onNumberCrSliderValueChanged_}">
++      </cr-slider>
++    </div>
 +  </div>
 +
 +  <div class="lumo-card">
 +    <div class="lumo-card-title">挨拶文</div>
-+    <label>表示 <input type="checkbox" data-path="greeting.enabled"
-+        @change="${this.onToggleChange_}"></label>
-+    <label>時間帯で切り替え <input type="checkbox"
-+        data-path="greeting.useTimeOfDay"
-+        @change="${this.onToggleChange_}"></label>
-+    <label>名前 <input type="text" data-path="greeting.name"
-+        @change="${this.onTextChange_}"></label>
-+    <label>朝 <input type="text" data-path="greeting.morning"
-+        @change="${this.onTextChange_}"></label>
-+    <label>昼 <input type="text" data-path="greeting.afternoon"
-+        @change="${this.onTextChange_}"></label>
-+    <label>夜 <input type="text" data-path="greeting.evening"
-+        @change="${this.onTextChange_}"></label>
++    <div class="lumo-row">
++      <span>表示</span>
++      <cr-toggle data-path="greeting.enabled"
++          ?checked="${Boolean(this.getPath_('greeting.enabled'))}"
++          @change="${this.onToggleChange_}"></cr-toggle>
++    </div>
++    <div class="lumo-row">
++      <span>時間帯で切り替え</span>
++      <cr-toggle data-path="greeting.useTimeOfDay"
++          ?checked="${Boolean(this.getPath_('greeting.useTimeOfDay'))}"
++          @change="${this.onToggleChange_}"></cr-toggle>
++    </div>
++    <div class="lumo-row">
++      <span>名前</span>
++      <input type="text" class="lumo-text" data-path="greeting.name"
++          .value="${String(this.getPath_('greeting.name') ?? '')}"
++          @change="${this.onTextChange_}">
++    </div>
++    <div class="lumo-row">
++      <span>朝</span>
++      <input type="text" class="lumo-text" data-path="greeting.morning"
++          .value="${String(this.getPath_('greeting.morning') ?? '')}"
++          @change="${this.onTextChange_}">
++    </div>
++    <div class="lumo-row">
++      <span>昼</span>
++      <input type="text" class="lumo-text" data-path="greeting.afternoon"
++          .value="${String(this.getPath_('greeting.afternoon') ?? '')}"
++          @change="${this.onTextChange_}">
++    </div>
++    <div class="lumo-row">
++      <span>夜</span>
++      <input type="text" class="lumo-text" data-path="greeting.evening"
++          .value="${String(this.getPath_('greeting.evening') ?? '')}"
++          @change="${this.onTextChange_}">
++    </div>
 +  </div>
 +
 +  <div class="lumo-card">
 +    <div class="lumo-card-title">検索バー</div>
-+    <label>表示 <input type="checkbox" data-path="search.enabled"
-+        @change="${this.onToggleChange_}"></label>
-+    <label>検索エンジン
-+      <select data-path="search.engine" @change="${this.onTextChange_}">
++    <div class="lumo-row">
++      <span>表示</span>
++      <cr-toggle data-path="search.enabled"
++          ?checked="${Boolean(this.getPath_('search.enabled'))}"
++          @change="${this.onToggleChange_}"></cr-toggle>
++    </div>
++    <div class="lumo-row">
++      <span>検索エンジン</span>
++      <select class="md-select" data-path="search.engine"
++          .value="${String(this.getPath_('search.engine') ?? 'default')}"
++          @change="${this.onTextChange_}">
 +        <option value="default">既定の検索エンジン</option>
 +        <option value="google">Google</option>
 +        <option value="bing">Bing</option>
@@ -590,106 +1354,242 @@ index 0000000..0000000
 +        <option value="yahoo_jp">Yahoo! JAPAN</option>
 +        <option value="brave">Brave</option>
 +      </select>
-+    </label>
-+    <label>幅 <input type="range" min="280" max="900"
-+        data-path="search.width" @input="${this.onNumberInput_}"></label>
-+    <label>高さ <input type="range" min="36" max="72"
-+        data-path="search.height" @input="${this.onNumberInput_}"></label>
-+    <label>角丸 <input type="range" min="0" max="36"
-+        data-path="search.radius" @input="${this.onNumberInput_}"></label>
-+    <label>背景の不透明度 <input type="range" min="0" max="100"
-+        data-path="search.bgOpacity" @input="${this.onNumberInput_}"></label>
-+    <label>ぼかし <input type="range" min="0" max="40"
-+        data-path="search.blur" @input="${this.onNumberInput_}"></label>
-+    <label>プレースホルダ <input type="text"
-+        data-path="search.placeholder" @change="${this.onTextChange_}"></label>
-+    <label>配置
-+      <select data-path="search.align" @change="${this.onTextChange_}">
++    </div>
++    <div class="lumo-row">
++      <span>幅</span>
++      <cr-slider data-path="search.width" min="280" max="900"
++          .value="${Number(this.getPath_('search.width') ?? 560)}"
++          @cr-slider-value-changed="${this.onNumberCrSliderValueChanged_}">
++      </cr-slider>
++    </div>
++    <div class="lumo-row">
++      <span>高さ</span>
++      <cr-slider data-path="search.height" min="36" max="72"
++          .value="${Number(this.getPath_('search.height') ?? 48)}"
++          @cr-slider-value-changed="${this.onNumberCrSliderValueChanged_}">
++      </cr-slider>
++    </div>
++    <div class="lumo-row">
++      <span>角丸</span>
++      <cr-slider data-path="search.radius" min="0" max="36"
++          .value="${Number(this.getPath_('search.radius') ?? 24)}"
++          @cr-slider-value-changed="${this.onNumberCrSliderValueChanged_}">
++      </cr-slider>
++    </div>
++    <div class="lumo-row">
++      <span>背景の不透明度</span>
++      <cr-slider data-path="search.bgOpacity" min="0" max="100"
++          .value="${Number(this.getPath_('search.bgOpacity') ?? 90)}"
++          @cr-slider-value-changed="${this.onNumberCrSliderValueChanged_}">
++      </cr-slider>
++    </div>
++    <div class="lumo-row">
++      <span>ぼかし</span>
++      <cr-slider data-path="search.blur" min="0" max="40"
++          .value="${Number(this.getPath_('search.blur') ?? 0)}"
++          @cr-slider-value-changed="${this.onNumberCrSliderValueChanged_}">
++      </cr-slider>
++    </div>
++    <div class="lumo-row">
++      <span>プレースホルダ</span>
++      <input type="text" class="lumo-text" data-path="search.placeholder"
++          .value="${String(this.getPath_('search.placeholder') ?? '')}"
++          @change="${this.onTextChange_}">
++    </div>
++    <div class="lumo-row">
++      <span>配置</span>
++      <select class="md-select" data-path="search.align"
++          .value="${String(this.getPath_('search.align') ?? 'center')}"
++          @change="${this.onTextChange_}">
 +        <option value="left">左</option>
 +        <option value="center">中央</option>
 +        <option value="right">右</option>
 +      </select>
-+    </label>
++    </div>
 +  </div>
 +
 +  <div class="lumo-card">
 +    <div class="lumo-card-title">ショートカット</div>
-+    <label>列数 <input type="range" min="2" max="10"
-+        data-path="shortcuts.columns" @input="${this.onNumberInput_}"></label>
-+    <label>行数 <input type="range" min="1" max="6"
-+        data-path="shortcuts.rows" @input="${this.onNumberInput_}"></label>
-+    <label>タイルサイズ <input type="range" min="56" max="160"
-+        data-path="shortcuts.tileSize" @input="${this.onNumberInput_}"></label>
-+    <label>間隔 <input type="range" min="0" max="48"
-+        data-path="shortcuts.gap" @input="${this.onNumberInput_}"></label>
-+    <label>角丸 <input type="range" min="0" max="48"
-+        data-path="shortcuts.radius" @input="${this.onNumberInput_}"></label>
-+    <label>背景色 <input type="color" data-path="shortcuts.bgColor"
-+        @input="${this.onColorInput_}"></label>
-+    <label>背景の不透明度 <input type="range" min="0" max="100"
-+        data-path="shortcuts.bgOpacity" @input="${this.onNumberInput_}"></label>
-+    <label>ラベル表示 <input type="checkbox"
-+        data-path="shortcuts.showLabel" @change="${this.onToggleChange_}"></label>
-+    <label>ラベルの色 <input type="color"
-+        data-path="shortcuts.labelColor" @input="${this.onColorInput_}"></label>
-+    <label>ラベルのサイズ <input type="range" min="9" max="20"
-+        data-path="shortcuts.labelSize" @input="${this.onNumberInput_}"></label>
-+    <label>ファビコンサイズ <input type="range" min="16" max="64"
-+        data-path="shortcuts.faviconSize" @input="${this.onNumberInput_}"></label>
-+    <label>新しいタブで開く <input type="checkbox"
-+        data-path="shortcuts.openInNewTab"
-+        @change="${this.onToggleChange_}"></label>
-+    <button @click="${this.onShortcutAddClick_}">ショートカットを追加</button>
-+    <!-- Items are edited inline on the new tab page itself
-+         (title / URL fields and drag reorder live in patch 0052);
-+         the panel edits the same shortcuts.items array. -->
++    <div class="lumo-row">
++      <span>列数</span>
++      <cr-slider data-path="shortcuts.columns" min="2" max="10"
++          .value="${Number(this.getPath_('shortcuts.columns') ?? 5)}"
++          @cr-slider-value-changed="${this.onNumberCrSliderValueChanged_}">
++      </cr-slider>
++    </div>
++    <div class="lumo-row">
++      <span>行数</span>
++      <cr-slider data-path="shortcuts.rows" min="1" max="6"
++          .value="${Number(this.getPath_('shortcuts.rows') ?? 2)}"
++          @cr-slider-value-changed="${this.onNumberCrSliderValueChanged_}">
++      </cr-slider>
++    </div>
++    <div class="lumo-row">
++      <span>タイルサイズ</span>
++      <cr-slider data-path="shortcuts.tileSize" min="56" max="160"
++          .value="${Number(this.getPath_('shortcuts.tileSize') ?? 96)}"
++          @cr-slider-value-changed="${this.onNumberCrSliderValueChanged_}">
++      </cr-slider>
++    </div>
++    <div class="lumo-row">
++      <span>間隔</span>
++      <cr-slider data-path="shortcuts.gap" min="0" max="48"
++          .value="${Number(this.getPath_('shortcuts.gap') ?? 16)}"
++          @cr-slider-value-changed="${this.onNumberCrSliderValueChanged_}">
++      </cr-slider>
++    </div>
++    <div class="lumo-row">
++      <span>角丸</span>
++      <cr-slider data-path="shortcuts.radius" min="0" max="48"
++          .value="${Number(this.getPath_('shortcuts.radius') ?? 16)}"
++          @cr-slider-value-changed="${this.onNumberCrSliderValueChanged_}">
++      </cr-slider>
++    </div>
++    <div class="lumo-row">
++      <span>背景色</span>
++      <input type="color" data-path="shortcuts.bgColor"
++          .value="${String(this.getPath_('shortcuts.bgColor') ?? '#ffffff')}"
++          @input="${this.onColorInput_}">
++    </div>
++    <div class="lumo-row">
++      <span>背景の不透明度</span>
++      <cr-slider data-path="shortcuts.bgOpacity" min="0" max="100"
++          .value="${Number(this.getPath_('shortcuts.bgOpacity') ?? 70)}"
++          @cr-slider-value-changed="${this.onNumberCrSliderValueChanged_}">
++      </cr-slider>
++    </div>
++    <div class="lumo-row">
++      <span>ラベル表示</span>
++      <cr-toggle data-path="shortcuts.showLabel"
++          ?checked="${Boolean(this.getPath_('shortcuts.showLabel'))}"
++          @change="${this.onToggleChange_}"></cr-toggle>
++    </div>
++    <div class="lumo-row">
++      <span>ラベルの色</span>
++      <input type="color" data-path="shortcuts.labelColor"
++          .value="${String(this.getPath_('shortcuts.labelColor') ?? '#202124')}"
++          @input="${this.onColorInput_}">
++    </div>
++    <div class="lumo-row">
++      <span>ラベルのサイズ</span>
++      <cr-slider data-path="shortcuts.labelSize" min="9" max="20"
++          .value="${Number(this.getPath_('shortcuts.labelSize') ?? 12)}"
++          @cr-slider-value-changed="${this.onNumberCrSliderValueChanged_}">
++      </cr-slider>
++    </div>
++    <div class="lumo-row">
++      <span>ファビコンサイズ</span>
++      <cr-slider data-path="shortcuts.faviconSize" min="16" max="64"
++          .value="${Number(this.getPath_('shortcuts.faviconSize') ?? 32)}"
++          @cr-slider-value-changed="${this.onNumberCrSliderValueChanged_}">
++      </cr-slider>
++    </div>
++    <div class="lumo-row">
++      <span>新しいタブで開く</span>
++      <cr-toggle data-path="shortcuts.openInNewTab"
++          ?checked="${Boolean(this.getPath_('shortcuts.openInNewTab'))}"
++          @change="${this.onToggleChange_}"></cr-toggle>
++    </div>
++    ${this.shortcutRows_().map(row => html`
++    <div class="lumo-item-row" draggable="true" data-index="${row.index}"
++        @dragstart="${this.onShortcutDragstart_}"
++        @dragover="${this.onShortcutDragover_}"
++        @drop="${this.onShortcutDrop_}">
++      <input type="text" class="lumo-text" placeholder="タイトル"
++          data-index="${row.index}" data-field="title" .value="${row.title}"
++          @change="${this.onShortcutFieldChange_}">
++      <input type="text" class="lumo-text" placeholder="URL"
++          data-index="${row.index}" data-field="url" .value="${row.url}"
++          @change="${this.onShortcutFieldChange_}">
++      <cr-button data-index="${row.index}"
++          @click="${this.onShortcutRemoveClick_}">削除</cr-button>
++    </div>`)}
++    <div class="lumo-actions">
++      <cr-button @click="${this.onShortcutAddClick_}">
++        ショートカットを追加</cr-button>
++    </div>
 +  </div>
 +
 +  <div class="lumo-card">
 +    <div class="lumo-card-title">ウィジェット</div>
-+    <!-- One row per widget (clock, calendar, bookmarks,
-+         recently_closed, downloads, memo, todo, open_tabs,
-+         lumo_info): a Material toggle bound through
-+         onWidgetToggle_, a width slider through onWidgetWidth_,
-+         and drag reorder through onListDrop_('widgets', ...).
-+         Rows are generated from config.widgets in
-+         lumo_ntp_section.ts order. -->
++    ${this.widgetRows_().map(row => html`
++    <div class="lumo-widget-row" draggable="true" data-index="${row.index}"
++        @dragstart="${this.onWidgetDragstart_}"
++        @dragover="${this.onWidgetDragover_}"
++        @drop="${this.onWidgetDrop_}">
++      <span class="lumo-row-label">${row.label}</span>
++      <cr-slider data-index="${row.index}" min="160" max="640"
++          .value="${row.width}"
++          @cr-slider-value-changed="${
++              this.onWidgetWidthCrSliderValueChanged_}">
++      </cr-slider>
++      <cr-toggle data-index="${row.index}" ?checked="${row.enabled}"
++          @change="${this.onWidgetToggleChange_}"></cr-toggle>
++    </div>`)}
 +  </div>
 +
 +  <div class="lumo-card">
 +    <div class="lumo-card-title">レイアウト</div>
-+    <label>縦位置
-+      <select data-path="layout.verticalAlign" @change="${this.onTextChange_}">
++    <div class="lumo-row">
++      <span>縦位置</span>
++      <select class="md-select" data-path="layout.verticalAlign"
++          .value="${String(this.getPath_('layout.verticalAlign') ?? 'center')}"
++          @change="${this.onTextChange_}">
 +        <option value="top">上寄せ</option>
 +        <option value="center">中央</option>
 +      </select>
-+    </label>
-+    <label>最大幅 <input type="range" min="480" max="1440"
-+        data-path="layout.maxWidth" @input="${this.onNumberInput_}"></label>
-+    <label>間隔 <input type="range" min="0" max="64"
-+        data-path="layout.gap" @input="${this.onNumberInput_}"></label>
-+    <label>密度
-+      <select data-path="layout.density" @change="${this.onTextChange_}">
++    </div>
++    <div class="lumo-row">
++      <span>最大幅</span>
++      <cr-slider data-path="layout.maxWidth" min="480" max="1440"
++          .value="${Number(this.getPath_('layout.maxWidth') ?? 960)}"
++          @cr-slider-value-changed="${this.onNumberCrSliderValueChanged_}">
++      </cr-slider>
++    </div>
++    <div class="lumo-row">
++      <span>間隔</span>
++      <cr-slider data-path="layout.gap" min="0" max="64"
++          .value="${Number(this.getPath_('layout.gap') ?? 24)}"
++          @cr-slider-value-changed="${this.onNumberCrSliderValueChanged_}">
++      </cr-slider>
++    </div>
++    <div class="lumo-row">
++      <span>密度</span>
++      <select class="md-select" data-path="layout.density"
++          .value="${String(this.getPath_('layout.density') ?? 'standard')}"
++          @change="${this.onTextChange_}">
 +        <option value="relaxed">ゆったり</option>
 +        <option value="standard">標準</option>
 +        <option value="compact">コンパクト</option>
 +      </select>
-+    </label>
-+    <label>文字サイズ倍率 <input type="range" min="80" max="150"
-+        data-path="layout.fontScale" @input="${this.onNumberInput_}"></label>
++    </div>
++    <div class="lumo-row">
++      <span>文字サイズ倍率</span>
++      <cr-slider data-path="layout.fontScale" min="80" max="150"
++          .value="${Number(this.getPath_('layout.fontScale') ?? 100)}"
++          @cr-slider-value-changed="${this.onNumberCrSliderValueChanged_}">
++      </cr-slider>
++    </div>
 +  </div>
 +
 +  <div class="lumo-card">
 +    <div class="lumo-card-title">テーマ</div>
-+    <label>モード
-+      <select data-path="theme.mode" @change="${this.onTextChange_}">
++    <div class="lumo-row">
++      <span>モード</span>
++      <select class="md-select" data-path="theme.mode"
++          .value="${String(this.getPath_('theme.mode') ?? 'system')}"
++          @change="${this.onTextChange_}">
 +        <option value="light">ライト</option>
 +        <option value="dark">ダーク</option>
 +        <option value="system">システム連動</option>
 +      </select>
-+    </label>
-+    <label>アクセントカラー <input type="color"
-+        data-path="theme.accent" @input="${this.onColorInput_}"></label>
++    </div>
++    <div class="lumo-row">
++      <span>アクセントカラー</span>
++      <input type="color" data-path="theme.accent"
++          .value="${String(this.getPath_('theme.accent') ?? '#00acc1')}"
++          @input="${this.onColorInput_}">
++    </div>
 +  </div>
 +</div>`;
 +}
@@ -698,11 +1598,12 @@ new file mode 100644
 index 0000000..0000000
 --- /dev/null
 +++ b/chrome/browser/resources/side_panel/customize_chrome/lumo_ntp_section.css
-@@ -100,0 +100,43 @@
+@@ -100,0 +100,121 @@
 +/* Copyright 2026 The Lumo Authors
-+ * Lumo NTP customization (patch 0051, task 38): flat card styling
-+ * in the standard Customize Chrome idiom (surface roles, no
-+ * gradients or glow). */
++ * Lumo NTP customization (patch 0051, task 38): layout only, in
++ * the standard Customize Chrome idiom (design D-05). Sections
++ * carry no background or shadow of their own; the host panel's
++ * card styling and the cr elements provide the appearance. */
 +
 +/* #css_wrapper_metadata_start
 + * #type=style-lit
@@ -712,18 +1613,15 @@ index 0000000..0000000
 +.lumo-section {
 +  display: flex;
 +  flex-direction: column;
-+  gap: 16px;
-+  padding: 16px;
++  padding: 0 20px;
 +}
 +
 +.lumo-card {
-+  background: var(--color-side-panel-card-background, #fff);
-+  border-radius: 16px;
-+  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.12);
++  border-top: 1px solid var(--color-side-panel-divider, #dadce0);
 +  display: flex;
 +  flex-direction: column;
 +  gap: 12px;
-+  padding: 16px;
++  padding: 16px 0;
 +}
 +
 +.lumo-card-title {
@@ -731,23 +1629,103 @@ index 0000000..0000000
 +  font-weight: 500;
 +}
 +
-+.lumo-card label {
++.lumo-row {
 +  align-items: center;
 +  display: flex;
 +  font-size: 12px;
++  gap: 12px;
 +  justify-content: space-between;
++  min-height: 32px;
 +}
 +
-+.lumo-row {
++.lumo-row cr-slider {
++  flex: 1;
++  max-width: 180px;
++}
++
++.lumo-row select {
++  background: transparent;
++  border: 1px solid var(--color-side-panel-divider, #dadce0);
++  border-radius: 4px;
++  color: inherit;
++  font: inherit;
++  max-width: 180px;
++  padding: 6px 8px;
++}
++
++.lumo-row input[type='color'] {
++  background: none;
++  border: none;
++  height: 24px;
++  padding: 0;
++  width: 40px;
++}
++
++.lumo-text {
++  background: transparent;
++  border: 1px solid var(--color-side-panel-divider, #dadce0);
++  border-radius: 4px;
++  color: inherit;
++  flex: 1;
++  font: inherit;
++  min-width: 0;
++  padding: 6px 8px;
++}
++
++.lumo-actions {
++  align-items: center;
 +  display: flex;
++  flex-wrap: wrap;
 +  gap: 8px;
++}
++
++/* The import control is a label styled like a cr-button; the
++ * file input itself is taken out of flow so it can never
++ * overlap the label (known issue K-06). */
++.lumo-import {
++  align-items: center;
++  border: 1px solid var(--color-side-panel-divider, #dadce0);
++  border-radius: 16px;
++  cursor: pointer;
++  display: inline-flex;
++  flex: none;
++  font-size: 12px;
++  height: 32px;
++  padding: 0 16px;
++  position: relative;
++  white-space: nowrap;
++}
++
++.lumo-file-input {
++  height: 0;
++  opacity: 0;
++  position: absolute;
++  width: 0;
++}
++
++.lumo-widget-row,
++.lumo-item-row {
++  align-items: center;
++  display: flex;
++  font-size: 12px;
++  gap: 12px;
++  min-height: 32px;
++}
++
++.lumo-widget-row .lumo-row-label {
++  flex: 1;
++}
++
++.lumo-widget-row cr-slider {
++  flex: 1;
++  max-width: 120px;
 +}
 diff --git a/chrome/browser/resources/side_panel/customize_chrome/lumo_ntp_presets.ts b/chrome/browser/resources/side_panel/customize_chrome/lumo_ntp_presets.ts
 new file mode 100644
 index 0000000..0000000
 --- /dev/null
 +++ b/chrome/browser/resources/side_panel/customize_chrome/lumo_ntp_presets.ts
-@@ -100,0 +100,570 @@
+@@ -100,0 +100,568 @@
 +// Copyright 2026 The Lumo Authors
 +// Lumo NTP customization (patch 0051, task 38): built-in
 +// presets. Must stay shape-identical to the presets in
@@ -1316,8 +2294,6 @@ index 0000000..0000000
 +    }
 +  }
 +};
-+
-+(window as unknown as {LUMO_NTP_PRESETS: unknown}).LUMO_NTP_PRESETS = LUMO_NTP_PRESETS;
 diff --git a/chrome/browser/resources/side_panel/customize_chrome/BUILD.gn b/chrome/browser/resources/side_panel/customize_chrome/BUILD.gn
 index 0000000..0000000 100644
 @@ -100,2 +100,5 @@

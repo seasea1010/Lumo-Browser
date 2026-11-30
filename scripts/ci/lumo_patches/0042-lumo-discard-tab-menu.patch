@@ -61,7 +61,7 @@ index e03b98f..1110042 100644
        DCHECK(delegate()->IsForWebApp());
        DCHECK(web_app::HasPinnedHomeTab(this));
        return true;
-@@ -192,6 +206,60 @@ void TabStripModel::ExecuteContextMenuCommand(int context_index,
+@@ -192,6 +206,70 @@ void TabStripModel::ExecuteContextMenuCommand(int context_index,
        break;
      }
  
@@ -111,9 +111,19 @@ index e03b98f..1110042 100644
 +                           FromWebContents(contents)
 +                     : nullptr;
 +        if (lifecycle_unit) {
++          // Lumo (patch 0042, K-07): use the PROACTIVE discard
++          // reason -- the same reason memory saver's automatic
++          // discard uses -- and not EXTERNAL. The standard discard
++          // machinery records this reason on the tab (via
++          // PreDiscardResourceUsage) and sets the WebContents'
++          // WasDiscarded flag, and TabUIHelper::
++          // ShouldShowDiscardStatus() only reports the discarded
++          // (dimmed) tab-strip state for PROACTIVE / SUGGESTED
++          // discards. With EXTERNAL the tab was discarded but
++          // never shown dimmed.
 +          lifecycle_unit->DiscardTab(
 +              mojom::LifecycleUnitDiscardReason::
-+                  EXTERNAL);
++                  PROACTIVE);
 +        }
 +      }
 +      break;
@@ -131,11 +141,23 @@ index 684e843..5e9527c 100644
    CommandToggleFocusGroup,
    CommandNewTabToLeft,
 +  // Lumo (patch 0042): discards the tab without closing it. Added
-+  // at the end so no existing command value changes. The
-+  // LINT.ThenChange histograms entry for TabContextMenuCommand
-+  // must gain a matching value before this is submitted upstream;
-+  // Lumo is a private fork, so the presubmit note is recorded here.
++  // at the end so no existing command value changes. The matching
++  // "DiscardTab" variant for the LINT.ThenChange histograms entry
++  // (TabContextMenuCommand) is added by this same patch in
++  // tools/metrics/histograms/metadata/tab/histograms.xml (C-01).
 +  CommandDiscardTab,
  };
  // LINT.ThenChange(//tools/metrics/histograms/metadata/tab/histograms.xml:TabContextMenuCommand)
  
+diff --git a/tools/metrics/histograms/metadata/tab/histograms.xml b/tools/metrics/histograms/metadata/tab/histograms.xml
+index 1110042..1110042 100644
+--- a/tools/metrics/histograms/metadata/tab/histograms.xml
++++ b/tools/metrics/histograms/metadata/tab/histograms.xml
+@@ -77,6 +77,7 @@
+   <variant name="CloseTabsToRight"
+       summary="the Close Tabs to the Right command"/>
+   <variant name="CopyURL" summary="the Copy URL command"/>
++  <variant name="DiscardTab" summary="the Discard Tab command"/>
+   <variant name="Duplicate" summary="the Duplicate command"/>
+   <variant name="GlicCreateNewChat"
+       summary="the Start New Chat with Gemini command"/>

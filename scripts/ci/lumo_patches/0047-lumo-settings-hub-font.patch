@@ -60,7 +60,7 @@ new file mode 100644
 index 0000000..0000000
 --- /dev/null
 +++ b/chrome/browser/lumo/lumo_ui_font.h
-@@ -100,0 +100,34 @@
+@@ -100,0 +100,47 @@
 +// Copyright 2026 seasea1010
 +// Use of this source code is governed by a BSD-style license that can be
 +// found in the LICENSE file.
@@ -85,11 +85,24 @@ index 0000000..0000000
 +// gfx::FontList::SetDefaultFontDescription() must run before the
 +// default FontList is first materialised for the window being
 +// created, so this is called from
-+// StartupBrowserCreatorImpl::DetermineStartupTabs(), before the
-+// first browser window exists. Changing the pref therefore takes
++// StartupBrowserCreatorImpl::Launch(), right after profile_ is
++// set and before DetermineURLsAndLaunch() creates the first
++// browser window (K-05: the previous call site, inside
++// DetermineStartupTabs(), ran later, sat behind that function's
++// early returns, and did not take effect in build #56).
++// Changing the pref therefore takes
 +// full effect on the next launch; the font page says so and offers
 +// a restart button. Does nothing when no font is chosen (the
 +// platform default stays in charge) or for off-the-record profiles.
++//
++// The stored family is never trusted: the description handed
++// to SetDefaultFontDescription() is built in the comma form
++// the FontList parser requires and is accepted only if
++// FontList::ParseDescription() validates it first, because
++// FontListImpl CHECKs that parse when the default FontList
++// is materialised -- a malformed description installed here
++// crashed startup in build #56. Any validation failure logs
++// and falls back to the platform default font.
 +void ApplyLumoUiFontOverride(Profile* profile);
 +
 +}  // namespace lumo
@@ -100,16 +113,20 @@ new file mode 100644
 index 0000000..0000000
 --- /dev/null
 +++ b/chrome/browser/lumo/lumo_ui_font.cc
-@@ -100,0 +100,41 @@
+@@ -100,0 +100,148 @@
 +// Copyright 2026 seasea1010
 +// Use of this source code is governed by a BSD-style license that can be
 +// found in the LICENSE file.
 +
 +#include "chrome/browser/lumo/lumo_ui_font.h"
 +
++#include <algorithm>
 +#include <string>
++#include <vector>
 +
++#include "base/logging.h"
 +#include "base/strings/string_number_conversions.h"
++#include "chrome/browser/lumo/lumo_debug_log.h"
 +#include "chrome/browser/profiles/profile.h"
 +#include "chrome/common/pref_names.h"
 +#include "components/prefs/pref_service.h"
@@ -127,18 +144,121 @@ index 0000000..0000000
 +  if (family.empty()) {
 +    return;
 +  }
-+  // Keep the platform default size (and, through FontList's own
-+  // derivation, every relative size the UI uses); only the family
-+  // changes. A FontList description is "<family list> <size>px",
-+  // and a family name never contains a comma, so the chosen family
-+  // can be used verbatim.
++  // Lumo (patch 0054): from here on a font override is
++  // actually being attempted, so record how far it gets;
++  // this function is the build #56/#57 startup-crash path.
++  lumo::debug::RecordMilestone("ui-font",
++                               lumo::debug::MilestonePhase::kStarted,
++                               family);
++  // Crash safety (build #56, confirmed on a real machine):
++  // this pref can hold ANY string -- the font page validates
++  // against the OS font list, but a hand-edited Preferences
++  // file bypasses that -- and a malformed FontList
++  // description is fatal, not just ineffective:
++  // gfx::FontListImpl parses the default description with
++  // CHECK(FontList::ParseDescription(...)) the first time a
++  // default FontList's fonts are materialised, so a bad
++  // description crashes the browser process at startup
++  // (exception 0x80000003). Every failure below therefore
++  // logs and returns, keeping the platform default font.
++  //
++  // The description format is "<family list>,[styles] <size>px":
++  // the comma separates the family list from the styles/size
++  // segment (see FontListImpl::BuildDescription). The old
++  // code built "<family> <size>px" with NO comma, so the
++  // parser treated the whole family name as the styles
++  // segment: its first word (e.g. "Rounded" in "Rounded
++  // Mplus 1c Bold") is not a recognised style word,
++  // ParseDescription() failed, and the CHECK above crashed
++  // startup whenever the pref was set. Building the
++  // description as "<family>,<size>px" also keeps a trailing
++  // style word inside the family name itself: in
++  // "Rounded Mplus 1c Bold" the "Bold" is part of the GDI
++  // face name, not a weight request, and the comma keeps it
++  // on the family side of the parse.
++  if (family.find(',') != std::string::npos ||
++      std::any_of(family.begin(), family.end(), [](char c) {
++        return static_cast<unsigned char>(c) < 0x20;
++      })) {
++    LOG(WARNING) << "Lumo UI font override: FALLBACK to the "
++                    "platform default; the stored family \""
++                 << family
++                 << "\" contains a comma or control characters "
++                    "and cannot be used in a FontList description.";
++    lumo::debug::RecordMilestone(
++        "ui-font", lumo::debug::MilestonePhase::kFailed,
++        "family contains a comma or control characters");
++    return;
++  }
++  // Keep the platform default size (and, through FontList's
++  // own derivation, every relative size the UI uses); only
++  // the family changes.
 +  const gfx::Font default_font;
 +  const int size_pixels = default_font.GetFontSize();
 +  if (size_pixels <= 0) {
++    LOG(WARNING) << "Lumo UI font override: FALLBACK to the "
++                    "platform default; its font size is "
++                 << size_pixels << " for family \"" << family << "\".";
++    lumo::debug::RecordMilestone(
++        "ui-font", lumo::debug::MilestonePhase::kFailed,
++        "platform default font size is not positive");
 +    return;
 +  }
-+  gfx::FontList::SetDefaultFontDescription(
-+      family + " " + base::NumberToString(size_pixels) + "px");
++  const std::string description =
++      family + "," + base::NumberToString(size_pixels) + "px";
++  // Pre-flight validation: only a description that
++  // ParseDescription() accepts -- with exactly the requested
++  // family and size -- may reach SetDefaultFontDescription().
++  // This is what guarantees the downstream CHECK can never
++  // fail on a description installed from here, whatever the
++  // stored string was.
++  std::vector<std::string> parsed_families;
++  int parsed_style = 0;
++  int parsed_size = 0;
++  gfx::Font::Weight parsed_weight = gfx::Font::Weight::NORMAL;
++  if (!gfx::FontList::ParseDescription(description, &parsed_families,
++                                       &parsed_style, &parsed_size,
++                                       &parsed_weight) ||
++      parsed_families.size() != 1u || parsed_families[0] != family ||
++      parsed_size != size_pixels) {
++    LOG(WARNING) << "Lumo UI font override: FALLBACK to the "
++                    "platform default; the description \""
++                 << description
++                 << "\" failed FontList::ParseDescription "
++                    "validation for family \""
++                 << family << "\".";
++    lumo::debug::RecordMilestone(
++        "ui-font", lumo::debug::MilestonePhase::kFailed,
++        "FontList::ParseDescription rejected the description");
++    return;
++  }
++  gfx::FontList::SetDefaultFontDescription(description);
++  // Verification log (K-05): read the default FontList back
++  // and record the requested family and the outcome, so a
++  // silent no-op is visible in the log instead of only as
++  // "the UI font did not change". This read-back is safe:
++  // the description was validated above, and
++  // SetDefaultFontDescription() invalidates the cached
++  // default FontList, so this reflects the new description.
++  const gfx::FontList default_font_list;
++  const std::string resolved_family =
++      default_font_list.GetPrimaryFont().GetFontName();
++  LOG(INFO) << "Lumo UI font override: requested family \""
++            << family << "\", default FontList resolved to \""
++            << resolved_family << "\" ("
++            << (resolved_family == family
++                    ? "applied"
++                    : "FALLBACK: the platform substituted "
++                      "another family")
++            << ").";
++  if (resolved_family == family) {
++    lumo::debug::RecordMilestone(
++        "ui-font", lumo::debug::MilestonePhase::kSucceeded, family);
++  } else {
++    lumo::debug::RecordMilestone(
++        "ui-font", lumo::debug::MilestonePhase::kFailed,
++        "platform substituted " + resolved_family + " for " + family);
++  }
 +}
 +
 +}  // namespace lumo
@@ -185,19 +305,33 @@ index 0000000..0000000 100644
 +#include "chrome/browser/lumo/lumo_ui_font.h"
  #include "chrome/browser/lumo/lumo_upgrade_welcome.h"
  #include "chrome/browser/prefs/session_startup_pref.h"
-@@ -143,5 +144,12 @@
-     if (profile_->IsNewProfile()) {
-       lumo::RecordWelcomeShownBuildNumber(profile_);
-     }
+@@ -100,9 +100,26 @@
+ void StartupBrowserCreatorImpl::Launch(
+     Profile* profile,
+     chrome::startup::IsProcessStartup process_startup,
+     bool restore_tabbed_browser) {
+   DCHECK(profile);
+   profile_ = profile;
 +
-+    // Lumo (patch 0047): install the chosen UI font as the
-+    // default FontList description before the first browser
-+    // window (and every widget created from it) exists, so
-+    // the whole UI -- tabs, toolbar, omnibox, menus, dialogs
-+    // -- picks the font up. No-op when no font is chosen.
-+    lumo::ApplyLumoUiFontOverride(profile_);
++  // Lumo (patch 0047, K-05): install the chosen UI font as the
++  // default FontList description at the earliest point of the
++  // startup-window path where the profile -- and therefore
++  // the per-profile pref prefs::kLumoUiFontFamily -- is
++  // known. Launch() runs before DetermineURLsAndLaunch() /
++  // DetermineStartupTabs() and before any browser window or
++  // widget for this launch exists, so every surface created
++  // from here on (tabs, toolbar, omnibox, menus, dialogs)
++  // derives from the overridden default FontList. The choice
++  // is a profile pref, so no earlier global hook can apply
++  // it (BrowserProcess initialisation runs before any
++  // profile exists); the previous call site inside
++  // DetermineStartupTabs() ran strictly later, sat behind
++  // that function's early returns, and did not take effect
++  // in build #56. No-op when no font is chosen.
++  lumo::ApplyLumoUiFontOverride(profile_);
  
-     // If the user has set the preference indicating URLs to show on opening,
+ #if BUILDFLAG(IS_WIN) || BUILDFLAG(IS_MAC) || BUILDFLAG(IS_LINUX)
+   // Check for DSE integrity if flag is enabled.
 diff --git a/chrome/browser/resources/settings/BUILD.gn b/chrome/browser/resources/settings/BUILD.gn
 index 0000000..0000000 100644
 --- a/chrome/browser/resources/settings/BUILD.gn
@@ -559,7 +693,7 @@ diff --git a/chrome/browser/resources/settings/route.ts b/chrome/browser/resourc
 index 0000000..0000000 100644
 --- a/chrome/browser/resources/settings/route.ts
 +++ b/chrome/browser/resources/settings/route.ts
-@@ -100,9 +100,20 @@
+@@ -100,9 +100,26 @@
 +  // Lumo hub (Lumo patch 0047): a section right below About. It
 +  // links to the Lumo Monitor page and to the Lumo font page;
 +  // the Monitor section itself has no menu item of its own.
@@ -573,10 +707,16 @@ index 0000000..0000000 100644
        '/lumoMonitor', 'lumoMonitor',
        loadTimeData.getString('lumoMonitorPageTitle'));
 +
-+  // Lumo font page (Lumo patch 0047): a child of the hub, so
-+  // the settings framework shows it as a subpage of the hub.
-+  r.LUMO_FONT = r.LUMO.createChild(
-+      '/lumoFont', loadTimeData.getString('lumoFontPageTitle'));
++  // Lumo font page (Lumo patch 0047, K-04): a BASIC section
++  // exactly like the Monitor page above, NOT a child of the
++  // hub. As a child route of the hub the page never became
++  // visible in practice (build #56: the hub's font row was
++  // unresponsive while the Monitor section opened fine), so
++  // both hub targets now use the identical createSection
++  // wiring and the hub rows navigate to these sections.
++  r.LUMO_FONT = r.BASIC.createSection(
++      '/lumoFont', 'lumoFont',
++      loadTimeData.getString('lumoFontPageTitle'));
  
    // Search page.
    r.SEARCH = r.BASIC.createSection(
