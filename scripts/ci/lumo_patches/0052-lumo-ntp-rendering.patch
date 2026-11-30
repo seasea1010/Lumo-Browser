@@ -3,7 +3,7 @@ new file mode 100644
 index 0000000..0000000
 --- /dev/null
 +++ b/chrome/browser/resources/new_tab_page/lumo_ntp_customizer.ts
-@@ -100,0 +100,555 @@
+@@ -100,0 +100,556 @@
 +// Copyright 2026 The Lumo Authors
 +// Lumo NTP customization (patch 0052, task 38): renders the
 +// customized new tab page from the lumo.ntp.config dictionary
@@ -83,7 +83,8 @@ index 0000000..0000000
 +    return null;
 +  }
 +  const cfg = raw as unknown as LumoConfig;
-+  const shortcuts = isPlainObject(cfg.shortcuts) ? cfg.shortcuts : {};
++  const shortcuts: Record<string, unknown> =
++      isPlainObject(cfg.shortcuts) ? cfg.shortcuts : {};
 +  const rawItems = Array.isArray(shortcuts['items']) ? shortcuts['items'] :
 +                                                        [];
 +  const items: ShortcutItem[] = [];
@@ -98,7 +99,7 @@ index 0000000..0000000
 +  for (const widget of rawWidgets) {
 +    if (isPlainObject(widget) && typeof widget['id'] === 'string') {
 +      widgets.push({
-+        id: widget['id'] as string,
++        id: widget['id'],
 +        enabled: bool(widget['enabled']),
 +        order: num(widget['order']),
 +        width: num(widget['width'], 320),
@@ -249,7 +250,7 @@ index 0000000..0000000
 +
 +function renderShortcuts(el: HTMLElement) {
 +  const s = section('shortcuts');
-+  const items = (config.shortcuts.items ?? []) as ShortcutItem[];
++  const items = config.shortcuts.items ?? [];
 +  el.style.display = 'grid';
 +  el.style.gridTemplateColumns =
 +      `repeat(${num(s['columns'], 5)}, ${num(s['tileSize'], 96)}px)`;

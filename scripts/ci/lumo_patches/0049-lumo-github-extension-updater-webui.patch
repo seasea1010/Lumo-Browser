@@ -54,14 +54,14 @@ index 0000000..a49b004
 +//
 +// D-10 (audit 2026-11-30): the dialog is built on the standard
 +// cr-dialog element (same idiom as extensions-load-error), with
-+// cr-input / cr-select / cr-button controls; the previous hand-rolled
-+// fixed-position overlay and its dark scrim CSS are gone. Esc,
++// cr-input / cr-button controls and native selects (md-select idiom).
++// The previous hand-rolled fixed-position overlay and its dark scrim
++// CSS are gone. Esc,
 +// focus handling and the modal scrim are cr-dialog's own.
 +
 +import 'chrome://resources/cr_elements/cr_button/cr_button.js';
 +import 'chrome://resources/cr_elements/cr_dialog/cr_dialog.js';
 +import 'chrome://resources/cr_elements/cr_input/cr_input.js';
-+import 'chrome://resources/cr_elements/cr_select/cr_select.js';
 +
 +import type {CrDialogElement} from 'chrome://resources/cr_elements/cr_dialog/cr_dialog.js';
 +import type {CrInputElement} from 'chrome://resources/cr_elements/cr_input/cr_input.js';
@@ -146,7 +146,7 @@ index 0000000..a49b004
 +                       .lumoGithubFetchRelease(this.repo_.trim());
 +      this.tag_ = info.tag;
 +      this.assets_ = info.assets;
-+      this.asset_ = info.assets.length ? info.assets[0] : '';
++      this.asset_ = info.assets[0] ?? '';
 +    } catch (e) {
 +      this.error_ = String(e);
 +    } finally {
@@ -186,7 +186,7 @@ new file mode 100644
 index 0000000..a49b005
 --- /dev/null
 +++ b/chrome/browser/resources/extensions/github_dialog.html.ts
-@@ -100,0 +100,71 @@
+@@ -100,0 +100,78 @@
 +// Copyright 2026 seasea1010
 +// Use of this source code is governed by a BSD-style license that can be
 +// found in the LICENSE file.
@@ -197,15 +197,19 @@ index 0000000..a49b005
 +
 +// Lumo (patch 0049, task 36): template of the GitHub add dialog.
 +// D-10 (audit 2026-11-30): built on cr-dialog with cr-input,
-+// cr-select and cr-button (the install button is the primary
-+// "action-button"), in the standard Chromium dialog idiom; the
-+// hand-rolled overlay / scrim CSS of the first version is gone.
-+// All labels are Japanese, matching Lumo's internal pages.
++// cr-button and native selects (md-select idiom) (the install
++// button is the primary "action-button"), in the standard Chromium
++// dialog idiom; the hand-rolled overlay / scrim CSS of the first
++// version is gone. All labels are Japanese, matching Lumo's
++// internal pages. (cr-select does not exist in Chromium 156, so
++// the selects are native <select class="md-select"> elements;
++// the asset list uses ?selected on its options, the documented
++// Lit workaround for the select .value binding ordering issue.)
 +export function getHtml(this: ExtensionsGithubDialogElement) {
 +  return html`
 +<style>
 +  .row { margin-top: 12px; }
-+  cr-input, cr-select { display: block; width: 100%; }
++  cr-input, select.md-select { display: block; width: 100%; }
 +  .fetch-row { align-items: center; display: flex; gap: 8px;
 +               margin-top: 12px; }
 +</style>
@@ -219,7 +223,8 @@ index 0000000..a49b005
 +        error-message="${this.error_}">
 +    </cr-input>
 +    <div class="row">
-+      <cr-select id="intervalSelect" label="更新確認の頻度"
++      <label for="intervalSelect">更新確認の頻度</label>
++      <select id="intervalSelect" class="md-select"
 +          .value="${String(this.intervalHours_)}"
 +          @change="${this.onIntervalChange_}">
 +        <option value="0">起動時のみ</option>
@@ -228,7 +233,7 @@ index 0000000..a49b005
 +        <option value="24" selected>24 時間ごと</option>
 +        <option value="72">3 日ごと</option>
 +        <option value="168">7 日ごと</option>
-+      </cr-select>
++      </select>
 +    </div>
 +    <div class="fetch-row">
 +      <cr-button @click="${this.onFetchClick_}"
@@ -239,11 +244,13 @@ index 0000000..a49b005
 +    </div>
 +    ${this.assets_.length ? html`
 +    <div class="row">
-+      <cr-select id="assetSelect" label="インストールする .crx"
-+          .value="${this.asset_}" @change="${this.onAssetChange_}">
++      <label for="assetSelect">インストールする .crx</label>
++      <select id="assetSelect" class="md-select"
++          @change="${this.onAssetChange_}">
 +        ${this.assets_.map(
-+            asset => html`<option value="${asset}">${asset}</option>`)}
-+      </cr-select>
++            asset => html`<option value="${asset}"
++                ?selected="${asset === this.asset_}">${asset}</option>`)}
++      </select>
 +    </div>` : ''}
 +  </div>
 +  <div slot="button-container">

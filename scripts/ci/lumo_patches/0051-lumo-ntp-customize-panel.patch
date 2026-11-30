@@ -936,7 +936,7 @@ index 0000000..0000000
 +          typeof widget['id'] !== 'string') {
 +        return;
 +      }
-+      const id = widget['id'] as string;
++      const id = widget['id'];
 +      rows.push({
 +        index,
 +        id,
@@ -973,7 +973,7 @@ index 0000000..0000000
 +    const widgets =
 +        JSON.parse(JSON.stringify(raw)) as Array<Record<string, unknown>>;
 +    if (isPlainObject(widgets[index])) {
-+      widgets[index]!['enabled'] = checked;
++      widgets[index]['enabled'] = checked;
 +      this.setPath_('widgets', widgets);
 +    }
 +  }
@@ -986,7 +986,7 @@ index 0000000..0000000
 +    const widgets =
 +        JSON.parse(JSON.stringify(raw)) as Array<Record<string, unknown>>;
 +    if (isPlainObject(widgets[index])) {
-+      widgets[index]!['width'] = Number(value);
++      widgets[index]['width'] = Number(value);
 +      this.setPath_('widgets', widgets);
 +    }
 +  }
