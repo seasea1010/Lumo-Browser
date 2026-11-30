@@ -48,7 +48,7 @@ new file mode 100644
 index 0000000..0000000
 --- /dev/null
 +++ b/chrome/browser/ui/webui/side_panel/customize_chrome/lumo_ntp_customize_handler.cc
-@@ -100,0 +100,517 @@
+@@ -100,0 +100,518 @@
 +// Copyright 2026 The Lumo Authors
 +// Lumo NTP customization (patch 0051, task 38).
 +//
@@ -92,7 +92,8 @@ index 0000000..0000000
 +// fails; callers fall back to the stored pref in that case.
 +base::DictValue DefaultConfig() {
 +  std::optional<base::Value> parsed =
-+      base::JSONReader::Read(lumo::kLumoNtpDefaultConfigJson);
++      base::JSONReader::Read(lumo::kLumoNtpDefaultConfigJson,
++                             base::JSON_PARSE_RFC);
 +  if (parsed && parsed->is_dict()) {
 +    return std::move(parsed->GetDict());
 +  }
@@ -169,7 +170,7 @@ index 0000000..0000000
 +base::DictValue MergeOverDefaults(const base::DictValue& input,
 +                                  const base::DictValue& defaults) {
 +  base::DictValue merged = defaults.Clone();
-+  for (const auto& [key, default_value] : defaults) {
++  for (const auto [key, default_value] : defaults) {
 +    const base::Value* input_value = input.Find(key);
 +    if (!input_value) {
 +      continue;
