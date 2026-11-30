@@ -39,11 +39,16 @@
 # build-state artifact, packages the portable build as
 # lumo-windows-x64.zip and uploads it as an artifact.
 #
-# NO RELEASE IS CREATED. Lumo is proprietary and must not be handed to
-# anyone else while the repository is public (see LICENSE.md). The zip
-# is only available as a workflow artifact, for seasea1010 to download.
-# The old publish-release job and the tag trigger were removed for
-# this reason; the workflow runs only on manual dispatch.
+# NO RELEASE IS CREATED IN THIS REPOSITORY. Lumo is proprietary and
+# must not be handed to anyone else while the repository is public
+# (see LICENSE.md); the old in-repo publish-release job and the tag
+# trigger were removed for this reason, and the workflow runs only on
+# manual dispatch. Instead, the publish-release job at the end of
+# this file mirrors the finished zip to the PRIVATE seasea1010/
+# Lumo-Releases repository (one release per build) — but only when
+# the LUMO_RELEASES_TOKEN secret is registered. Without the secret
+# the job skips quietly, and its failures never fail the build
+# (continue-on-error; best-effort like notify-failure below).
 #
 # Build profile: AVX2 only (target machine: Intel Core i5-8350U, AVX2
 # confirmed). No SSE3 build is produced. The build emits lumo.exe
@@ -670,6 +675,66 @@ jobs:
           path: lumo-windows-x64.zip
           if-no-files-found: error
           retention-days: 30
+
+  publish-release:
+    name: Publish to Lumo-Releases
+    needs: build-final
+    if: ${{ needs.build-final.result == 'success' }}
+    runs-on: ubuntu-latest
+    # Best-effort (same philosophy as notify-failure): publishing the
+    # zip to the private Lumo-Releases repository must never fail the
+    # build, and while the LUMO_RELEASES_TOKEN secret is not
+    # registered the job skips quietly (see the gate step).
+    continue-on-error: true
+    env:
+      RELEASES_TOKEN: ${{ secrets.LUMO_RELEASES_TOKEN }}
+    steps:
+      - name: Check release token
+        id: gate
+        shell: bash
+        run: |
+          if [ -z "$RELEASES_TOKEN" ]; then
+            echo "LUMO_RELEASES_TOKEN not set; skipping Lumo-Releases publish."
+            echo "enabled=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "enabled=true" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Download packaged build
+        if: ${{ steps.gate.outputs.enabled == 'true' }}
+        uses: actions/download-artifact@v7
+        with:
+          name: lumo-windows-x64
+          path: publish
+
+      - name: Publish release to Lumo-Releases
+        if: ${{ steps.gate.outputs.enabled == 'true' }}
+        shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.LUMO_RELEASES_TOKEN }}
+        run: |
+          set -e
+          TAG="windows-build-${GITHUB_RUN_NUMBER}"
+          ZIP="publish/lumo-windows-x64.zip"
+          if [ ! -f "$ZIP" ]; then
+            echo "FATAL: $ZIP not found in the downloaded artifact:"
+            ls -R publish || true
+            exit 1
+          fi
+          SHA256=$(sha256sum "$ZIP" | awk '{print $1}')
+          NOTES=$(printf 'Automated publish from the Lumo-Browser build workflow.\n\n- Run: %s/%s/actions/runs/%s\n- Head commit: %s\n- Artifact: lumo-windows-x64.zip\n- sha256: %s\n' "$GITHUB_SERVER_URL" "$GITHUB_REPOSITORY" "$GITHUB_RUN_ID" "$GITHUB_SHA" "$SHA256")
+          # Idempotent: a re-run of the same build number replaces the
+          # asset on the existing release instead of failing.
+          if gh release view "$TAG" --repo seasea1010/Lumo-Releases >/dev/null 2>&1; then
+            echo "Release $TAG already exists; replacing the asset (--clobber)."
+            gh release upload "$TAG" "$ZIP" --repo seasea1010/Lumo-Releases --clobber
+          else
+            gh release create "$TAG" "$ZIP" \
+              --repo seasea1010/Lumo-Releases \
+              --title "Lumo build #${GITHUB_RUN_NUMBER} (Windows)" \
+              --notes "$NOTES"
+          fi
+          echo "Published $TAG to seasea1010/Lumo-Releases (sha256: $SHA256)."
 
   notify-failure:
     name: Notify build failure
