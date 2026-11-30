@@ -485,7 +485,7 @@ index 2dad76d..0000000 100644
  constexpr int kLumoLockPasswordEditId = 101;
 @@ -145,8 +153,15 @@
    if (!base::WriteFile(token_path,
-                         base::HexEncode(state.matched_h1))) {
+                        base::HexEncode(state.matched_h1))) {
      LOG(WARNING) << "Lumo startup lock: could not persist the "
                      "unlock token.";
    }
