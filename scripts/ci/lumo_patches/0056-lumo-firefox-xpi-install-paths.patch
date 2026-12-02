@@ -1,0 +1,403 @@
+diff --git a/chrome/app/generated_resources.grd b/chrome/app/generated_resources.grd
+index 9895389..ee4eb31 100644
+--- a/chrome/app/generated_resources.grd
++++ b/chrome/app/generated_resources.grd
+@@ -19223,6 +19223,15 @@ Please help our engineers fix this problem. Tell us what happened right before y
+     <message name="IDS_EXTENSIONS_LUMO_GITHUB_DETAIL_TITLE" desc="Heading of the GitHub auto-update section on an extension's detail page on chrome://extensions.">
+       GitHub 自動更新 (Lumo)
+     </message>
++    <message name="IDS_EXTENSIONS_LUMO_XPI_ADD_BUTTON" desc="Toolbar button on chrome://extensions, shown only in developer mode, that installs a Firefox add-on from an .xpi file.">
++      Firefox アドオン (.xpi) を追加する
++    </message>
++    <message name="IDS_EXTENSIONS_LUMO_XPI_DIALOG_TITLE" desc="Title of the file picker shown when adding a Firefox add-on (.xpi) from chrome://extensions.">
++      Firefox アドオン (.xpi) を選択
++    </message>
++    <message name="IDS_EXTENSIONS_LUMO_XPI_FILE_DESCRIPTION" desc="File type description for Firefox add-on (.xpi) files in the file picker shown when adding a Firefox add-on from chrome://extensions.">
++      Firefox アドオン (.xpi)
++    </message>
+     <message name="IDS_LUMO_GITHUB_NOTIFY_UPDATED_TITLE" desc="Title of the notification shown when a GitHub-managed extension was auto-updated.">
+       拡張機能を更新しました
+     </message>
+diff --git a/chrome/browser/extensions/api/developer_private/developer_private_functions.cc b/chrome/browser/extensions/api/developer_private/developer_private_functions.cc
+index b675715..57ace31 100644
+--- a/chrome/browser/extensions/api/developer_private/developer_private_functions.cc
++++ b/chrome/browser/extensions/api/developer_private/developer_private_functions.cc
+@@ -1135,7 +1135,9 @@ void DeveloperPrivateInstallDroppedFileFunction::ShowSelectFileDialog() {
+   select_file_dialog_ = ui::SelectFileDialog::Create(
+       this, std::make_unique<ChromeSelectFilePolicy>(web_contents));
+   ui::SelectFileDialog::FileTypeInfo types;
+-  types.extensions = {{FILE_PATH_LITERAL("crx")}};
++  // Lumo (patch 0056, task 46): Firefox add-on packages (.xpi) are
++  // installable from here too.
++  types.extensions = {{FILE_PATH_LITERAL("crx"), FILE_PATH_LITERAL("xpi")}};
+   // Some Android providers report CRX files as application/octet-stream.
+   // Keep the picker usable for those providers; validate the name below.
+   types.include_all_files = true;
+@@ -1187,8 +1189,12 @@ void DeveloperPrivateInstallDroppedFileFunction::StartInstall(
+     Finish(NoArguments());
+     return;
+   }
+-  if (!MatchesExtension(file, FILE_PATH_LITERAL(".crx"))) {
+-    Finish(Error("Select a .crx extension file."));
++  // Lumo (patch 0056, task 46): .xpi files take the same CrxInstaller
++  // path; SandboxedUnpacker detects the Firefox package and handles
++  // it (no signature, manifest translation, derived ID).
++  if (!MatchesExtension(file, FILE_PATH_LITERAL(".crx")) &&
++      !MatchesExtension(file, FILE_PATH_LITERAL(".xpi"))) {
++    Finish(Error("Select a .crx or .xpi extension file."));
+     return;
+   }
+   auto prompt = std::make_unique<ExtensionInstallPrompt>(
+diff --git a/chrome/browser/resources/extensions/drag_and_drop_handler.ts b/chrome/browser/resources/extensions/drag_and_drop_handler.ts
+index 6205d90..23cd538 100644
+--- a/chrome/browser/resources/extensions/drag_and_drop_handler.ts
++++ b/chrome/browser/resources/extensions/drag_and_drop_handler.ts
+@@ -69,7 +69,7 @@ export class DragAndDropHandler implements DragWrapperDelegate {
+     if (item?.kind === 'file' && entry && entry.isDirectory) {
+       handled = true;
+       this.handleDirectoryDrop_();
+-    } else if (/\.(crx|zip)$/i.test(e.dataTransfer.files[0]!.name)) {
++    } else if (/\.(crx|zip|xpi)$/i.test(e.dataTransfer.files[0]!.name)) {
+       // Only process files that look like extensions. Other files should
+       // navigate the browser normally.
+       handled = true;
+diff --git a/chrome/browser/resources/extensions/service.ts b/chrome/browser/resources/extensions/service.ts
+index b3d5a58..29f99cb 100644
+--- a/chrome/browser/resources/extensions/service.ts
++++ b/chrome/browser/resources/extensions/service.ts
+@@ -40,6 +40,7 @@ export interface ServiceInterface extends ActivityLogDelegate,
+       intervalHours: number): Promise<string>;
+   lumoGithubSetUpdateInterval(id: string, intervalHours: number): void;
+   lumoGithubGetInfo(id: string): Promise<LumoGithubInfo>;
++  lumoInstallXpiFromFile(): Promise<void>;
+   getExtensionSize(id: string): Promise<string>;
+   dismissSafetyHubExtensionsMenuNotification(): void;
+   dismissMv2DeprecationNotice(): void;
+@@ -441,6 +442,10 @@ export class Service implements ServiceInterface {
+     return sendWithPromise('lumoGithubGetInfo', id);
+   }
+ 
++  lumoInstallXpiFromFile(): Promise<void> {
++    return sendWithPromise('lumoInstallXpiFromFile');
++  }
++
+   retryLoadUnpacked(retryGuid?: string): Promise<boolean> {
+     // Attempt to load an unpacked extension, optionally as another attempt at
+     // a previously-specified load.
+diff --git a/chrome/browser/resources/extensions/toolbar.html.ts b/chrome/browser/resources/extensions/toolbar.html.ts
+index 2208760..5f83a24 100644
+--- a/chrome/browser/resources/extensions/toolbar.html.ts
++++ b/chrome/browser/resources/extensions/toolbar.html.ts
+@@ -53,6 +53,13 @@ ${this.showPackDialog_ ? html`
+         ${this.i18n('lumoGithubAddButton')}
+       </cr-button>
+       <extensions-github-dialog></extensions-github-dialog>
++      <!-- Lumo (patch 0056, task 46): install a Firefox add-on
++           (.xpi) chosen in a file dialog; developer mode only,
++           like the GitHub button above. -->
++      <cr-button id="lumoXpiAdd" @click="${this.onLumoXpiAddClick_}"
++          ?hidden="${!this.inDevMode}">
++        ${this.i18n('lumoXpiAddButton')}
++      </cr-button>
+     <cr-button id="updateNow" @click="${this.onUpdateNowClick_}"
+         title="$i18n{toolbarUpdateNowTooltip}">
+       $i18n{toolbarUpdateNow}
+diff --git a/chrome/browser/resources/extensions/toolbar.ts b/chrome/browser/resources/extensions/toolbar.ts
+index ca9f12d..1ecf17b 100644
+--- a/chrome/browser/resources/extensions/toolbar.ts
++++ b/chrome/browser/resources/extensions/toolbar.ts
+@@ -19,6 +19,7 @@ import type {PropertyValues} from 'chrome://resources/lit/v3_0/lit.rollup.js';
+ import {TOAST_DURATION_MS} from './item_util.js';
+ import {getCss} from './toolbar.css.js';
+ import './github_dialog.js';
++import {Service} from './service.js';
+ import {getHtml} from './toolbar.html.js';
+ 
+ export interface ToolbarDelegate {
+@@ -70,6 +71,13 @@ export class ExtensionsToolbarElement extends ExtensionsToolbarElementBase {
+   protected onLumoGithubAddClick_() {
+     this.shadowRoot.querySelector('extensions-github-dialog')!.show();
+   }
++  // Lumo (patch 0056, task 46): asks the browser to show the file
++  // picker and install the chosen Firefox add-on (.xpi). Install
++  // failures are reported by the install prompt's own error dialog,
++  // so a rejection here needs no further surfacing.
++  protected onLumoXpiAddClick_() {
++    Service.getInstance().lumoInstallXpiFromFile().catch(() => {});
++  }
+   static get is() {
+     return 'extensions-toolbar';
+   }
+diff --git a/chrome/browser/ui/webui/extensions/BUILD.gn b/chrome/browser/ui/webui/extensions/BUILD.gn
+index 0f0f471..5359d4e 100644
+--- a/chrome/browser/ui/webui/extensions/BUILD.gn
++++ b/chrome/browser/ui/webui/extensions/BUILD.gn
+@@ -32,6 +32,8 @@ if (enable_extensions_core) {
+       "extensions_ui_prefs.h",
+       "lumo_github_extensions_handler.cc",
+       "lumo_github_extensions_handler.h",
++      "lumo_xpi_extensions_handler.cc",
++      "lumo_xpi_extensions_handler.h",
+     ]
+ 
+     public_deps = [
+diff --git a/chrome/browser/ui/webui/extensions/extensions_ui.cc b/chrome/browser/ui/webui/extensions/extensions_ui.cc
+index 85ed75e..37e742a 100644
+--- a/chrome/browser/ui/webui/extensions/extensions_ui.cc
++++ b/chrome/browser/ui/webui/extensions/extensions_ui.cc
+@@ -21,6 +21,7 @@
+ #include "chrome/browser/profiles/profile.h"
+ #include "chrome/browser/ui/ui_features.h"
+ #include "chrome/browser/ui/webui/extensions/lumo_github_extensions_handler.h"
++#include "chrome/browser/ui/webui/extensions/lumo_xpi_extensions_handler.h"
+ #include "chrome/browser/ui/webui/favicon_source.h"
+ #include "chrome/browser/ui/webui/managed_ui_handler.h"
+ #include "chrome/browser/ui/webui/metrics_handler.h"
+@@ -180,6 +181,7 @@ content::WebUIDataSource* CreateAndAddExtensionsSource(Profile* profile,
+        IDS_EXTENSIONS_LUMO_GITHUB_DIALOG_TITLE},
+       {"lumoGithubDetailTitle",
+        IDS_EXTENSIONS_LUMO_GITHUB_DETAIL_TITLE},
++      {"lumoXpiAddButton", IDS_EXTENSIONS_LUMO_XPI_ADD_BUTTON},
+       {"itemInspectViews", IDS_EXTENSIONS_ITEM_INSPECT_VIEWS},
+       // NOTE: This text reads "<n> more". It's possible that it should be using
+       // a plural string instead. Unfortunately, this is non-trivial since we
+@@ -619,6 +621,10 @@ ExtensionsUI::ExtensionsUI(content::WebUI* web_ui)
+   // Lumo (patch 0048, task 36): the GitHub updater's messages.
+   web_ui->AddMessageHandler(
+       std::make_unique<LumoGithubExtensionsHandler>(profile));
++  // Lumo (patch 0056, task 46): install a Firefox add-on (.xpi)
++  // picked from a file dialog.
++  web_ui->AddMessageHandler(
++      std::make_unique<LumoXpiExtensionsHandler>(profile));
+ }
+ 
+ ExtensionsUI::~ExtensionsUI() = default;
+diff --git a/chrome/browser/ui/webui/extensions/lumo_xpi_extensions_handler.cc b/chrome/browser/ui/webui/extensions/lumo_xpi_extensions_handler.cc
+new file mode 100644
+index 0000000..0aa4eec
+--- /dev/null
++++ b/chrome/browser/ui/webui/extensions/lumo_xpi_extensions_handler.cc
+@@ -0,0 +1,124 @@
++// Copyright 2026 seasea1010
++// Use of this source code is governed by a BSD-style license that can be
++// found in the LICENSE file.
++
++#include "chrome/browser/ui/webui/extensions/lumo_xpi_extensions_handler.h"
++
++#include <memory>
++#include <optional>
++#include <string>
++#include <utility>
++
++#include "base/functional/bind.h"
++#include "base/strings/utf_string_conversions.h"
++#include "base/values.h"
++#include "chrome/browser/extensions/extension_install_prompt.h"
++#include "chrome/browser/platform_util.h"
++#include "chrome/browser/profiles/profile.h"
++#include "chrome/browser/ui/select_file_policy/chrome_select_file_policy.h"
++#include "chrome/grit/generated_resources.h"
++#include "content/public/browser/web_contents.h"
++#include "extensions/browser/crx_installer.h"
++#include "extensions/browser/install/crx_install_error.h"
++#include "extensions/browser/install_prompt_data.h"
++#include "ui/base/l10n/l10n_util.h"
++#include "ui/shell_dialogs/selected_file_info.h"
++
++namespace extensions {
++
++LumoXpiExtensionsHandler::LumoXpiExtensionsHandler(Profile* profile)
++    : profile_(profile) {}
++
++LumoXpiExtensionsHandler::~LumoXpiExtensionsHandler() {
++  if (select_file_dialog_) {
++    select_file_dialog_->ListenerDestroyed();
++  }
++}
++
++void LumoXpiExtensionsHandler::RegisterMessages() {
++  web_ui()->RegisterMessageCallback(
++      "lumoInstallXpiFromFile",
++      base::BindRepeating(&LumoXpiExtensionsHandler::HandleInstallXpiFromFile,
++                          base::Unretained(this)));
++}
++
++void LumoXpiExtensionsHandler::HandleInstallXpiFromFile(
++    const base::ListValue& args) {
++  AllowJavascript();
++  const std::string& callback_id = args[0].GetString();
++  if (!pending_callback_id_.empty()) {
++    // A picker or install prompt is already in front of the user;
++    // don't stack a second one.
++    ResolveJavascriptCallback(base::Value(callback_id), base::Value());
++    return;
++  }
++  content::WebContents* web_contents = web_ui()->GetWebContents();
++  if (!web_contents) {
++    RejectJavascriptCallback(base::Value(callback_id),
++                             base::Value("no web contents"));
++    return;
++  }
++  pending_callback_id_ = callback_id;
++  select_file_dialog_ = ui::SelectFileDialog::Create(
++      this, std::make_unique<ChromeSelectFilePolicy>(web_contents));
++  ui::SelectFileDialog::FileTypeInfo file_type_info;
++  file_type_info.extensions = {{FILE_PATH_LITERAL("xpi")}};
++  file_type_info.extension_description_overrides.push_back(
++      l10n_util::GetStringUTF16(IDS_EXTENSIONS_LUMO_XPI_FILE_DESCRIPTION));
++  file_type_info.include_all_files = true;
++  gfx::NativeWindow owning_window =
++      platform_util::GetTopLevel(web_contents->GetNativeView());
++  select_file_dialog_->SelectFile(
++      ui::SelectFileDialog::SELECT_EXISTING_FILE,
++      l10n_util::GetStringUTF16(IDS_EXTENSIONS_LUMO_XPI_DIALOG_TITLE),
++      base::FilePath(), &file_type_info, /*file_type_index=*/0,
++      base::FilePath::StringType(), owning_window);
++}
++
++void LumoXpiExtensionsHandler::FileSelected(const ui::SelectedFileInfo& file,
++                                            int index) {
++  select_file_dialog_.reset();
++  const std::string callback_id = pending_callback_id_;
++  content::WebContents* web_contents = web_ui()->GetWebContents();
++  if (!web_contents) {
++    pending_callback_id_.clear();
++    RejectJavascriptCallback(base::Value(callback_id),
++                             base::Value("no web contents"));
++    return;
++  }
++  auto prompt = std::make_unique<ExtensionInstallPrompt>(
++      web_contents,
++      std::make_unique<InstallPromptData>(InstallPromptData::UNSET_PROMPT_TYPE));
++  installer_ = CrxInstaller::Create(profile_, std::move(prompt));
++  // The picked file belongs to the user; never delete it.
++  installer_->set_delete_source(false);
++  installer_->AddInstallerCallback(base::BindOnce(
++      &LumoXpiExtensionsHandler::OnInstallDone, weak_factory_.GetWeakPtr(),
++      callback_id));
++  installer_->InstallCrx(file.path());
++}
++
++void LumoXpiExtensionsHandler::FileSelectionCanceled() {
++  select_file_dialog_.reset();
++  const std::string callback_id = pending_callback_id_;
++  pending_callback_id_.clear();
++  // Cancelling the picker is not an error.
++  ResolveJavascriptCallback(base::Value(callback_id), base::Value());
++}
++
++void LumoXpiExtensionsHandler::OnInstallDone(
++    std::string callback_id,
++    const std::optional<CrxInstallError>& error) {
++  installer_.reset();
++  pending_callback_id_.clear();
++  if (error) {
++    // The install prompt has already shown its own error dialog with
++    // the reason; reject so the page can log it too.
++    RejectJavascriptCallback(base::Value(callback_id),
++                             base::Value(base::UTF16ToUTF8(error->message())));
++    return;
++  }
++  ResolveJavascriptCallback(base::Value(callback_id), base::Value());
++}
++
++}  // namespace extensions
+diff --git a/chrome/browser/ui/webui/extensions/lumo_xpi_extensions_handler.h b/chrome/browser/ui/webui/extensions/lumo_xpi_extensions_handler.h
+new file mode 100644
+index 0000000..525cd02
+--- /dev/null
++++ b/chrome/browser/ui/webui/extensions/lumo_xpi_extensions_handler.h
+@@ -0,0 +1,71 @@
++// Copyright 2026 seasea1010
++// Use of this source code is governed by a BSD-style license that can be
++// found in the LICENSE file.
++
++#ifndef CHROME_BROWSER_UI_WEBUI_EXTENSIONS_LUMO_XPI_EXTENSIONS_HANDLER_H_
++#define CHROME_BROWSER_UI_WEBUI_EXTENSIONS_LUMO_XPI_EXTENSIONS_HANDLER_H_
++
++#include <optional>
++#include <string>
++
++#include "base/memory/raw_ptr.h"
++#include "base/memory/scoped_refptr.h"
++#include "base/memory/weak_ptr.h"
++#include "content/public/browser/web_ui_message_handler.h"
++#include "ui/shell_dialogs/select_file_dialog.h"
++
++class Profile;
++
++namespace base {
++class ListValue;
++}  // namespace base
++
++namespace extensions {
++
++class CrxInstallError;
++class CrxInstaller;
++
++// WebUI message handler for installing a Firefox add-on (.xpi) from
++// chrome://extensions (patch 0056, task 46). The page's "add .xpi"
++// toolbar button (developer mode only) sends "lumoInstallXpiFromFile";
++// this handler shows the native file picker and hands the chosen
++// file to CrxInstaller with the regular install prompt, so the user
++// confirms the install exactly like a .crx install and failures are
++// reported by the prompt's error dialog. The .xpi handling itself
++// (no signature, manifest translation, ID derivation) lives in
++// SandboxedUnpacker (patch 0055). The picked file is never deleted:
++// it belongs to the user.
++class LumoXpiExtensionsHandler : public content::WebUIMessageHandler,
++                                 public ui::SelectFileDialog::Listener {
++ public:
++  explicit LumoXpiExtensionsHandler(Profile* profile);
++  LumoXpiExtensionsHandler(const LumoXpiExtensionsHandler&) = delete;
++  LumoXpiExtensionsHandler& operator=(const LumoXpiExtensionsHandler&) =
++      delete;
++  ~LumoXpiExtensionsHandler() override;
++
++  // content::WebUIMessageHandler:
++  void RegisterMessages() override;
++
++ private:
++  void HandleInstallXpiFromFile(const base::ListValue& args);
++
++  // ui::SelectFileDialog::Listener:
++  void FileSelected(const ui::SelectedFileInfo& file, int index) override;
++  void FileSelectionCanceled() override;
++
++  void OnInstallDone(std::string callback_id,
++                     const std::optional<CrxInstallError>& error);
++
++  raw_ptr<Profile> profile_;
++  scoped_refptr<ui::SelectFileDialog> select_file_dialog_;
++  scoped_refptr<CrxInstaller> installer_;
++  // Callback id of the in-flight request; empty when idle. Only one
++  // pick/install flow runs at a time.
++  std::string pending_callback_id_;
++  base::WeakPtrFactory<LumoXpiExtensionsHandler> weak_factory_{this};
++};
++
++}  // namespace extensions
++
++#endif  // CHROME_BROWSER_UI_WEBUI_EXTENSIONS_LUMO_XPI_EXTENSIONS_HANDLER_H_
+diff --git a/extensions/browser/extension_util.cc b/extensions/browser/extension_util.cc
+index 7f5cb29..8d30d45 100644
+--- a/extensions/browser/extension_util.cc
++++ b/extensions/browser/extension_util.cc
+@@ -603,6 +603,17 @@ bool IsExtensionDownload(const download::DownloadItem& download_item) {
+   if (download_item.GetMimeType() == Extension::kMimeType) {
+     return true;
+   }
++  // Lumo (patch 0056, task 46): Firefox add-on packages (.xpi) go
++  // through the same install flow as CRX downloads. AMO serves them
++  // as application/x-xpinstall; other servers may use a generic
++  // type, so the target file name is accepted as well. The package
++  // itself is recognized by SandboxedUnpacker, which fails closed
++  // for anything that is not a valid add-on.
++  if (download_item.GetMimeType() == "application/x-xpinstall" ||
++      download_item.GetTargetFilePath().MatchesExtension(
++          FILE_PATH_LITERAL(".xpi"))) {
++    return true;
++  }
+   return false;
+ }
+ 

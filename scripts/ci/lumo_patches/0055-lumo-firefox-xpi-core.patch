@@ -1,0 +1,1096 @@
+diff --git a/extensions/browser/install/BUILD.gn b/extensions/browser/install/BUILD.gn
+index eb96ed0..0269139 100644
+--- a/extensions/browser/install/BUILD.gn
++++ b/extensions/browser/install/BUILD.gn
+@@ -10,11 +10,18 @@ source_set("install") {
+   sources = [
+     "crx_install_error.cc",
+     "crx_install_error.h",
++    # Lumo (patch 0055, task 46): Firefox add-on (.xpi) support.
++    "firefox_manifest_translator.cc",
++    "firefox_manifest_translator.h",
+     "sandboxed_unpacker_failure_reason.h",
+   ]
+ 
+   deps = [
+     "//base",
++    # Lumo (patch 0055, task 46): crx_file::id_util and the manifest
++    # key constants used by the Firefox manifest translator.
++    "//components/crx_file",
++    "//extensions/common",
+     "//ui/gfx:native_ui_types",
+   ]
+ }
+diff --git a/extensions/browser/install/firefox_manifest_translator.cc b/extensions/browser/install/firefox_manifest_translator.cc
+new file mode 100644
+index 0000000..f74c3bc
+--- /dev/null
++++ b/extensions/browser/install/firefox_manifest_translator.cc
+@@ -0,0 +1,793 @@
++// Copyright 2026 seasea1010
++// Use of this source code is governed by a BSD-style license that can be
++// found in the LICENSE file.
++
++#include "extensions/browser/install/firefox_manifest_translator.h"
++
++#include <cstdint>
++#include <utility>
++
++#include "base/files/file_util.h"
++#include "base/logging.h"
++#include "base/strings/string_number_conversions.h"
++#include "base/strings/string_split.h"
++#include "base/strings/string_util.h"
++#include "components/crx_file/id_util.h"
++#include "extensions/common/manifest_constants.h"
++
++namespace extensions {
++namespace {
++
++namespace keys = manifest_keys;
++
++// Generated service-worker entry point used to run an MV3 add-on's
++// background.scripts in order (see TranslateBackground).
++constexpr char kFirefoxBackgroundLoaderFile[] =
++    "lumo_firefox_background_loader.js";
++
++bool IsHostPattern(const std::string& permission) {
++  return permission == "<all_urls>" ||
++         permission.find("://") != std::string::npos;
++}
++
++void AddWarning(std::vector<std::string>* warnings, std::string warning) {
++  warnings->push_back(std::move(warning));
++}
++
++void RemoveKeyWithWarning(base::DictValue* dict,
++                          std::string_view key,
++                          std::string_view reason,
++                          std::vector<std::string>* warnings) {
++  if (dict->Remove(key)) {
++    AddWarning(warnings,
++               "Removed Firefox manifest key '" + std::string(key) + "' (" +
++                   std::string(reason) + ").");
++  }
++}
++
++// Applies the permission-name mapping ("menus" -> "contextMenus").
++// When |split_hosts| is true, host patterns are moved out of the
++// returned list and appended (deduplicated) to |hosts_out| instead.
++base::ListValue MapPermissionList(const base::ListValue& input,
++                                  bool split_hosts,
++                                  base::ListValue* hosts_out,
++                                  std::vector<std::string>* warnings) {
++  base::ListValue result;
++  for (const base::Value& entry : input) {
++    if (!entry.is_string()) {
++      result.Append(entry.Clone());
++      continue;
++    }
++    std::string permission = entry.GetString();
++    if (permission == "menus") {
++      permission = "contextMenus";
++      AddWarning(warnings,
++                 "Renamed Firefox permission 'menus' to 'contextMenus'.");
++    }
++    if (split_hosts && IsHostPattern(permission)) {
++      bool present = false;
++      for (const base::Value& existing : *hosts_out) {
++        if (existing.is_string() && existing.GetString() == permission) {
++          present = true;
++          break;
++        }
++      }
++      if (!present) {
++        hosts_out->Append(permission);
++      }
++      continue;
++    }
++    // Deduplicate: the mapping above can create duplicates (an add-on
++    // listing both "menus" and "contextMenus").
++    bool present = false;
++    for (const base::Value& existing : result) {
++      if (existing.is_string() && existing.GetString() == permission) {
++        present = true;
++        break;
++      }
++    }
++    if (!present) {
++      result.Append(std::move(permission));
++    }
++  }
++  return result;
++}
++
++void AppendListEntries(base::ListValue* target, const base::ListValue& extra) {
++  for (const base::Value& entry : extra) {
++    if (entry.is_string()) {
++      bool present = false;
++      for (const base::Value& existing : *target) {
++        if (existing.is_string() && existing.GetString() == entry.GetString()) {
++          present = true;
++          break;
++        }
++      }
++      if (present) {
++        continue;
++      }
++    }
++    target->Append(entry.Clone());
++  }
++}
++
++// Rewrites one permissions-like key pair. In MV3 form
++// (|to_host_permissions| true), host patterns are split out of |key|
++// into |host_key|. In MV2 form, |host_key|'s entries are merged into
++// |key| and |host_key| is removed.
++void ProcessPermissionsKey(base::DictValue* manifest,
++                           std::string_view key,
++                           std::string_view host_key,
++                           bool to_host_permissions,
++                           std::vector<std::string>* warnings) {
++  if (to_host_permissions) {
++    base::ListValue hosts;
++    if (const base::ListValue* existing = manifest->FindList(host_key)) {
++      hosts = existing->Clone().GetList();
++    }
++    if (const base::ListValue* list = manifest->FindList(key)) {
++      manifest->Set(key, MapPermissionList(*list, /*split_hosts=*/true,
++                                           &hosts, warnings));
++    }
++    if (!hosts.empty()) {
++      manifest->Set(host_key, std::move(hosts));
++    } else if (!manifest->FindList(key)) {
++      manifest->Remove(host_key);
++    }
++    return;
++  }
++  // MV2 form.
++  if (const base::ListValue* list = manifest->FindList(key)) {
++    manifest->Set(key, MapPermissionList(*list, /*split_hosts=*/false,
++                                         /*hosts_out=*/nullptr, warnings));
++  }
++  if (const base::ListValue* host_list = manifest->FindList(host_key)) {
++    base::ListValue merged;
++    if (const base::ListValue* list = manifest->FindList(key)) {
++      merged = list->Clone().GetList();
++    }
++    AppendListEntries(&merged, *host_list);
++    manifest->Set(key, std::move(merged));
++    manifest->Remove(host_key);
++    AddWarning(warnings, "Moved '" + std::string(host_key) +
++                             "' entries into '" + std::string(key) +
++                             "' (MV2 has no separate host permissions).");
++  }
++}
++
++bool IsSvgPath(const std::string& path) {
++  return base::EndsWith(path, ".svg", base::CompareCase::INSENSITIVE_ASCII);
++}
++
++// Chromium's install-time image sanitizer decodes every icon the
++// manifest declares (extension icons, action icons, theme images)
++// and fails the whole install for files it cannot decode. SVG is
++// such a format, and Firefox add-ons use SVG icons routinely, so
++// SVG icon references are removed here (the add-on then gets the
++// default icon). References in keys the sanitizer does not collect
++// (e.g. sidebar_action) are left alone.
++void ScrubSvgIcons(base::DictValue* manifest,
++                   std::vector<std::string>* warnings) {
++  bool scrubbed = false;
++  if (base::DictValue* icons = manifest->FindDict(keys::kIcons)) {
++    std::vector<std::string> to_remove;
++    for (const auto [size, value] : *icons) {
++      if (value.is_string() && IsSvgPath(value.GetString())) {
++        to_remove.push_back(size);
++      }
++    }
++    for (const std::string& size : to_remove) {
++      icons->Remove(size);
++      scrubbed = true;
++    }
++  }
++  for (const char* action_key :
++       {keys::kBrowserAction, keys::kPageAction, keys::kAction}) {
++    base::DictValue* action = manifest->FindDict(action_key);
++    if (!action) {
++      continue;
++    }
++    const base::Value* default_icon = action->Find(keys::kActionDefaultIcon);
++    if (!default_icon) {
++      continue;
++    }
++    if (default_icon->is_string()) {
++      if (IsSvgPath(default_icon->GetString())) {
++        action->Remove(keys::kActionDefaultIcon);
++        scrubbed = true;
++      }
++    } else if (default_icon->is_dict()) {
++      base::DictValue* icon_dict = action->FindDict(keys::kActionDefaultIcon);
++      std::vector<std::string> to_remove;
++      for (const auto [size, value] : *icon_dict) {
++        if (value.is_string() && IsSvgPath(value.GetString())) {
++          to_remove.push_back(size);
++        }
++      }
++      for (const std::string& size : to_remove) {
++        icon_dict->Remove(size);
++        scrubbed = true;
++      }
++      if (icon_dict->empty()) {
++        action->Remove(keys::kActionDefaultIcon);
++      }
++    }
++  }
++  if (scrubbed) {
++    AddWarning(warnings,
++               "Removed SVG icon references: Chromium cannot decode "
++               "SVG icons at install time, so the add-on uses the "
++               "default icon.");
++  }
++}
++
++std::string EscapeForJsString(const std::string& path) {
++  std::string escaped;
++  for (char c : path) {
++    if (c == '\\' || c == '\'') {
++      escaped += '\\';
++    }
++    escaped += c;
++  }
++  return escaped;
++}
++
++bool TranslateBackground(base::DictValue* manifest,
++                         bool is_mv3,
++                         const base::FilePath& extension_root,
++                         std::vector<std::string>* warnings) {
++  base::DictValue* background = manifest->FindDict(keys::kBackground);
++  if (!background) {
++    return true;
++  }
++  const base::ListValue* scripts = background->FindList("scripts");
++  const bool has_scripts = scripts && !scripts->empty();
++  const bool has_page = background->FindString("page") != nullptr;
++
++  if (!is_mv3) {
++    if (background->contains("service_worker")) {
++      background->Remove("service_worker");
++      AddWarning(warnings,
++                 "Removed 'background.service_worker': MV2 add-ons run "
++                 "background scripts in a background page instead.");
++    }
++    if (background->contains("type")) {
++      background->Remove("type");
++      AddWarning(warnings,
++                 "Removed 'background.type': module background pages are "
++                 "not supported in MV2.");
++    }
++    if (has_page && has_scripts) {
++      background->Remove("scripts");
++      AddWarning(warnings,
++                 "Removed 'background.scripts': 'background.page' is also "
++                 "present and takes precedence (matching Firefox).");
++    }
++    return true;
++  }
++
++  // MV3.
++  if (has_page) {
++    background->Remove("page");
++    AddWarning(warnings,
++               "Removed 'background.page': MV3 add-ons run a service "
++               "worker instead of a background page.");
++  }
++  const std::string* service_worker = background->FindString("service_worker");
++  const bool has_worker = service_worker && !service_worker->empty();
++  if (!has_scripts) {
++    return true;
++  }
++  if (has_worker) {
++    background->Remove("scripts");
++    AddWarning(warnings,
++               "Removed 'background.scripts': 'background.service_worker' "
++               "is also present and takes precedence.");
++    return true;
++  }
++
++  std::vector<std::string> paths;
++  for (const base::Value& entry : *scripts) {
++    if (entry.is_string()) {
++      paths.push_back(entry.GetString());
++    }
++  }
++  if (paths.empty()) {
++    background->Remove("scripts");
++    AddWarning(warnings,
++               "Removed 'background.scripts': it contained no script "
++               "paths.");
++    return true;
++  }
++
++  const std::string* type = background->FindString("type");
++  const bool is_module = type && *type == "module";
++  std::string loader = "// Generated by Lumo for a Firefox MV3 add-on:\n"
++                       "// runs the add-on's background.scripts in order.\n";
++  if (is_module) {
++    for (const std::string& path : paths) {
++      loader += "import './" + EscapeForJsString(path) + "';\n";
++    }
++  } else {
++    loader += "importScripts(\n";
++    for (size_t i = 0; i < paths.size(); ++i) {
++      loader += "    '" + EscapeForJsString(paths[i]) + "'" +
++                (i + 1 < paths.size() ? ",\n" : ");\n");
++    }
++  }
++  const base::FilePath loader_path =
++      extension_root.AppendASCII(kFirefoxBackgroundLoaderFile);
++  if (!base::WriteFile(loader_path, loader)) {
++    LOG(ERROR) << "Lumo: failed to write Firefox background loader "
++               << loader_path;
++    return false;
++  }
++  background->Set("service_worker", kFirefoxBackgroundLoaderFile);
++  background->Remove("scripts");
++  AddWarning(warnings,
++             "Converted 'background.scripts' to a generated service "
++             "worker (lumo_firefox_background_loader.js).");
++  return true;
++}
++
++void TranslateWebAccessibleResources(base::DictValue* manifest,
++                                     bool is_mv3,
++                                     std::vector<std::string>* warnings) {
++  const base::ListValue* war = manifest->FindList("web_accessible_resources");
++  if (!war) {
++    return;
++  }
++  base::ListValue result;
++  bool changed = false;
++  for (const base::Value& entry : *war) {
++    if (!is_mv3 && entry.is_dict()) {
++      // MV3 object form in an MV2 manifest: flatten the resources.
++      changed = true;
++      if (const base::ListValue* resources =
++              entry.GetDict().FindList("resources")) {
++        for (const base::Value& resource : *resources) {
++          if (resource.is_string()) {
++            result.Append(resource.GetString());
++          }
++        }
++      }
++      continue;
++    }
++    if (is_mv3 && entry.is_string()) {
++      // MV2 string form in an MV3 manifest: wrap it.
++      changed = true;
++      base::DictValue object;
++      base::ListValue resources;
++      resources.Append(entry.GetString());
++      object.Set("resources", std::move(resources));
++      base::ListValue matches;
++      matches.Append("<all_urls>");
++      object.Set("matches", std::move(matches));
++      result.Append(std::move(object));
++      continue;
++    }
++    result.Append(entry.Clone());
++  }
++  if (changed) {
++    manifest->Set("web_accessible_resources", std::move(result));
++    AddWarning(warnings,
++               "Converted 'web_accessible_resources' entries to the form "
++               "this manifest version expects.");
++  }
++}
++
++void TranslateContentSecurityPolicy(base::DictValue* manifest,
++                                    bool is_mv3,
++                                    std::vector<std::string>* warnings) {
++  const base::Value* csp = manifest->Find(keys::kContentSecurityPolicy);
++  if (!csp) {
++    return;
++  }
++  if (is_mv3 && csp->is_string()) {
++    base::DictValue object;
++    object.Set("extension_pages", csp->GetString());
++    manifest->Set(keys::kContentSecurityPolicy, std::move(object));
++    AddWarning(warnings,
++               "Converted the string 'content_security_policy' to the "
++               "MV3 object form ('extension_pages').");
++  } else if (!is_mv3 && csp->is_dict()) {
++    manifest->Remove(keys::kContentSecurityPolicy);
++    AddWarning(warnings,
++               "Removed the dictionary-form 'content_security_policy': "
++               "MV2 only supports the string form, and the dictionary "
++               "value cannot be converted losslessly.");
++  }
++}
++
++void TranslateSidebarAction(base::DictValue* manifest,
++                            bool is_mv3,
++                            std::vector<std::string>* warnings) {
++  const base::DictValue* sidebar = manifest->FindDict("sidebar_action");
++  if (!sidebar) {
++    return;
++  }
++  if (!is_mv3) {
++    AddWarning(warnings,
++               "'sidebar_action' was left untranslated: the side panel "
++               "API requires MV3, so this MV2 add-on's sidebar will not "
++               "open (browser.sidebarAction calls will fail).");
++    return;
++  }
++  const std::string* panel = sidebar->FindString("default_panel");
++  if (!panel || panel->empty() || manifest->contains("side_panel")) {
++    return;
++  }
++  base::DictValue side_panel;
++  side_panel.Set("default_path", *panel);
++  manifest->Set("side_panel", std::move(side_panel));
++  AddWarning(warnings,
++             "Mirrored 'sidebar_action.default_panel' to "
++             "'side_panel.default_path'.");
++}
++
++// Parses a Firefox theme color: "#rgb", "#rrggbb", "#rrggbbaa",
++// "rgb(r, g, b)", "rgba(r, g, b, a)", or one of a few named colors.
++// On success, fills a 3- or 4-element list value.
++bool ParseFirefoxColor(const std::string& input, base::ListValue* out) {
++  std::string s = base::ToLowerASCII(base::CollapseWhitespaceASCII(
++      input, /*trim_sequences_with_line_breaks=*/true));
++  auto hex_value = [](char c) -> int {
++    if (c >= '0' && c <= '9') {
++      return c - '0';
++    }
++    if (c >= 'a' && c <= 'f') {
++      return c - 'a' + 10;
++    }
++    return -1;
++  };
++  auto append_rgb = [&](int r, int g, int b) {
++    out->Append(r);
++    out->Append(g);
++    out->Append(b);
++  };
++  if (s.starts_with("#")) {
++    std::string hex = s.substr(1);
++    if (hex.size() == 3 || hex.size() == 4) {
++      std::string expanded;
++      for (char c : hex) {
++        expanded += c;
++        expanded += c;
++      }
++      hex = expanded;
++    }
++    if (hex.size() != 6 && hex.size() != 8) {
++      return false;
++    }
++    int values[4] = {0, 0, 0, 0};
++    for (size_t i = 0; i < hex.size() / 2; ++i) {
++      const int hi = hex_value(hex[2 * i]);
++      const int lo = hex_value(hex[2 * i + 1]);
++      if (hi < 0 || lo < 0) {
++        return false;
++      }
++      values[i] = hi * 16 + lo;
++    }
++    append_rgb(values[0], values[1], values[2]);
++    if (hex.size() == 8) {
++      // Chromium theme alpha is 0..255 as an int (or 0..1 as a double).
++      out->Append(values[3]);
++    }
++    return true;
++  }
++  if (s.starts_with("rgb(") || s.starts_with("rgba(")) {
++    const bool has_alpha = s.starts_with("rgba(");
++    if (!s.ends_with(")")) {
++      return false;
++    }
++    std::string inner =
++        s.substr(has_alpha ? 5 : 4, s.size() - (has_alpha ? 6 : 5));
++    std::vector<std::string> parts = base::SplitString(
++        inner, ",", base::TRIM_WHITESPACE, base::SPLIT_WANT_NONEMPTY);
++    if (parts.size() != (has_alpha ? 4u : 3u)) {
++      return false;
++    }
++    int rgb[3] = {0, 0, 0};
++    for (int i = 0; i < 3; ++i) {
++      if (parts[i].ends_with("%")) {
++        double percent = 0;
++        if (!base::StringToDouble(parts[i].substr(0, parts[i].size() - 1),
++                                  &percent)) {
++          return false;
++        }
++        rgb[i] = static_cast<int>(percent * 255.0 / 100.0 + 0.5);
++      } else if (!base::StringToInt(parts[i], &rgb[i])) {
++        return false;
++      }
++      if (rgb[i] < 0 || rgb[i] > 255) {
++        return false;
++      }
++    }
++    append_rgb(rgb[0], rgb[1], rgb[2]);
++    if (has_alpha) {
++      double alpha = 0;
++      std::string alpha_part = parts[3];
++      double scale = 1.0;
++      if (alpha_part.ends_with("%")) {
++        alpha_part = alpha_part.substr(0, alpha_part.size() - 1);
++        scale = 0.01;
++      }
++      if (!base::StringToDouble(alpha_part, &alpha)) {
++        return false;
++      }
++      alpha *= scale;
++      if (alpha < 0 || alpha > 1) {
++        return false;
++      }
++      out->Append(alpha);
++    }
++    return true;
++  }
++  static constexpr struct {
++    const char* name;
++    int r, g, b;
++  } kNamedColors[] = {
++      {"black", 0, 0, 0},       {"white", 255, 255, 255},
++      {"red", 255, 0, 0},       {"green", 0, 128, 0},
++      {"blue", 0, 0, 255},      {"yellow", 255, 255, 0},
++      {"gray", 128, 128, 128},  {"grey", 128, 128, 128},
++      {"silver", 192, 192, 192}, {"maroon", 128, 0, 0},
++      {"purple", 128, 0, 128},  {"fuchsia", 255, 0, 255},
++      {"lime", 0, 255, 0},      {"olive", 128, 128, 0},
++      {"navy", 0, 0, 128},      {"aqua", 0, 255, 255},
++      {"teal", 0, 128, 128},
++  };
++  for (const auto& named : kNamedColors) {
++    if (s == named.name) {
++      append_rgb(named.r, named.g, named.b);
++      return true;
++    }
++  }
++  return false;
++}
++
++void TranslateTheme(base::DictValue* manifest,
++                    std::vector<std::string>* warnings) {
++  const base::DictValue* theme = manifest->FindDict(keys::kTheme);
++  if (!theme) {
++    return;
++  }
++  // Firefox theme color names whose Chromium theme color of the same
++  // (or mapped) name means the same thing. Firefox colors not listed
++  // here (popup, sidebar, toolbar_field, ...) have no Chromium theme
++  // equivalent and are dropped with a warning.
++  static constexpr struct {
++    const char* firefox_name;
++    const char* chromium_name;
++  } kColorMap[] = {
++      {"frame", "frame"},
++      {"frame_inactive", "frame_inactive"},
++      {"toolbar", "toolbar"},
++      {"tab_background_text", "tab_background_text"},
++      {"tab_text", "tab_text"},
++      {"tab_selected", "toolbar"},
++      {"ntp_background", "ntp_background"},
++      {"ntp_text", "ntp_text"},
++      {"bookmark_text", "bookmark_text"},
++      {"button_background", "button_background"},
++  };
++  base::DictValue new_theme;
++  if (const base::DictValue* colors = theme->FindDict(keys::kThemeColors)) {
++    base::DictValue new_colors;
++    for (const auto& [firefox_name, chromium_name] : kColorMap) {
++      const base::Value* value = colors->Find(firefox_name);
++      if (!value) {
++        continue;
++      }
++      if (new_colors.contains(chromium_name)) {
++        // A more specific Firefox color already claimed this
++        // Chromium slot (e.g. "toolbar" beats the "tab_selected"
++        // fallback mapped onto it below).
++        continue;
++      }
++      base::ListValue parsed;
++      if (value->is_string() && ParseFirefoxColor(value->GetString(), &parsed)) {
++        new_colors.Set(chromium_name, std::move(parsed));
++      } else if (value->is_list()) {
++        // Already in Chromium list form (some dual-target themes).
++        new_colors.Set(chromium_name, value->Clone());
++      } else {
++        AddWarning(warnings, "Dropped theme color '" +
++                                 std::string(firefox_name) +
++                                 "': the value could not be parsed.");
++      }
++    }
++    size_t unmapped = 0;
++    for (const auto [key, value] : *colors) {
++      bool mapped = false;
++      for (const auto& entry : kColorMap) {
++        if (key == entry.firefox_name) {
++          mapped = true;
++          break;
++        }
++      }
++      if (!mapped) {
++        ++unmapped;
++      }
++    }
++    if (unmapped > 0) {
++      AddWarning(warnings,
++                 "Dropped theme colors with no Chromium equivalent "
++                 "(popup, sidebar, toolbar field colors, ...).");
++    }
++    if (!new_colors.empty()) {
++      new_theme.Set(keys::kThemeColors, std::move(new_colors));
++    }
++  }
++  if (const base::DictValue* images = theme->FindDict(keys::kThemeImages)) {
++    // Only "theme_frame" has a same-named Chromium counterpart;
++    // "additional_backgrounds" (a list) would be a hard manifest
++    // error in Chromium and is dropped. An SVG frame image is
++    // dropped as well (see ScrubSvgIcons).
++    const std::string* frame = images->FindString("theme_frame");
++    if (frame && IsSvgPath(*frame)) {
++      AddWarning(warnings,
++                 "Dropped the SVG 'theme_frame' image: Chromium theme "
++                 "images must be bitmap images.");
++      frame = nullptr;
++    }
++    if (frame) {
++      base::DictValue new_images;
++      new_images.Set("theme_frame", *frame);
++      new_theme.Set(keys::kThemeImages, std::move(new_images));
++    }
++    if (images->size() > (images->contains("theme_frame") ? 1u : 0u)) {
++      AddWarning(warnings,
++                 "Dropped theme images with no Chromium equivalent.");
++    }
++  }
++  if (theme->contains(keys::kThemeDisplayProperties)) {
++    AddWarning(warnings,
++               "Dropped theme 'properties' (color scheme / alignment "
++               "hints are Firefox-specific).");
++  }
++  if (new_theme.empty()) {
++    manifest->Remove(keys::kTheme);
++    AddWarning(warnings,
++               "Removed the 'theme' key: none of its colors or images "
++               "could be converted, so the add-on installs as a plain "
++               "extension.");
++  } else {
++    manifest->Set(keys::kTheme, std::move(new_theme));
++  }
++}
++
++}  // namespace
++
++bool IsFirefoxPackageFile(const base::FilePath& package_path) {
++  if (!package_path.MatchesExtension(FILE_PATH_LITERAL(".xpi"))) {
++    return false;
++  }
++  std::string header;
++  if (!base::ReadFileToStringWithMaxSize(package_path, &header, 4) ||
++      header.size() != 4) {
++    return false;
++  }
++  // ZIP local file header; a CRX starts with "Cr24" instead.
++  return header == "PK\x03\x04";
++}
++
++std::optional<std::string> GetFirefoxGeckoId(
++    const base::DictValue& manifest) {
++  for (const char* container_key :
++       {"browser_specific_settings", "applications"}) {
++    const base::DictValue* container = manifest.FindDict(container_key);
++    if (!container) {
++      continue;
++    }
++    const base::DictValue* gecko = container->FindDict("gecko");
++    if (!gecko) {
++      continue;
++    }
++    if (const std::string* id = gecko->FindString("id")) {
++      if (!id->empty()) {
++        return *id;
++      }
++    }
++  }
++  return std::nullopt;
++}
++
++ExtensionId DeriveFirefoxExtensionId(const base::DictValue& manifest,
++                                     std::string_view package_bytes) {
++  if (std::optional<std::string> gecko_id = GetFirefoxGeckoId(manifest)) {
++    return crx_file::id_util::GenerateId(*gecko_id);
++  }
++  return crx_file::id_util::GenerateId(package_bytes);
++}
++
++bool TranslateFirefoxManifest(base::DictValue* manifest,
++                              const base::FilePath& extension_root,
++                              std::vector<std::string>* warnings) {
++  const int manifest_version = manifest->FindInt(keys::kManifestVersion)
++                                   .value_or(2);
++  const bool is_mv3 = manifest_version >= 3;
++
++  // A foreign "key" would re-derive the extension ID from the key on
++  // every load (silently changing the ID away from the gecko-derived
++  // one assigned at install time).
++  RemoveKeyWithWarning(manifest, keys::kPublicKey,
++                       "the extension ID is derived from the Firefox "
++                       "add-on ID instead",
++                       warnings);
++  // Chromium's update client cannot consume Firefox update manifests;
++  // a kept update_url would make the browser poll a URL that never
++  // answers in the expected format. Updates arrive by reinstalling.
++  RemoveKeyWithWarning(manifest, keys::kUpdateURL,
++                       "Firefox update manifests are not understood by "
++                       "the Chromium update client",
++                       warnings);
++
++  // developer.name / developer.url -> author / homepage_url.
++  if (const base::DictValue* developer = manifest->FindDict("developer")) {
++    if (const std::string* name = developer->FindString("name")) {
++      if (!manifest->contains("author") && !name->empty()) {
++        manifest->Set("author", *name);
++      }
++    }
++    if (const std::string* url = developer->FindString("url")) {
++      if (!manifest->contains(keys::kHomepageURL) && !url->empty()) {
++        manifest->Set(keys::kHomepageURL, *url);
++      }
++    }
++  }
++
++  // options_ui vs options_page: Firefox prefers options_ui when both
++  // are present; Chromium rejects a manifest that has both.
++  if (manifest->contains(keys::kOptionsUI) &&
++      manifest->contains(keys::kOptionsPage)) {
++    manifest->Remove(keys::kOptionsPage);
++    AddWarning(warnings,
++               "Removed 'options_page': 'options_ui' is also present "
++               "and takes precedence (matching Firefox).");
++  }
++  if (base::DictValue* options_ui = manifest->FindDict(keys::kOptionsUI)) {
++    RemoveKeyWithWarning(options_ui, "browser_style",
++                         "the option is Firefox-specific", warnings);
++    RemoveKeyWithWarning(options_ui, "chrome_style",
++                         "the option is Firefox-specific", warnings);
++  }
++
++  ProcessPermissionsKey(manifest, keys::kPermissions, keys::kHostPermissions,
++                        is_mv3, warnings);
++  ProcessPermissionsKey(manifest, keys::kOptionalPermissions,
++                        keys::kOptionalHostPermissions, is_mv3, warnings);
++
++  ScrubSvgIcons(manifest, warnings);
++
++  if (!TranslateBackground(manifest, is_mv3, extension_root, warnings)) {
++    return false;
++  }
++
++  // Action key by manifest version.
++  if (is_mv3) {
++    for (const char* legacy_key : {keys::kBrowserAction, keys::kPageAction}) {
++      if (const base::Value* action = manifest->Find(legacy_key)) {
++        if (!manifest->contains(keys::kAction)) {
++          manifest->Set(keys::kAction, action->Clone());
++        }
++        manifest->Remove(legacy_key);
++        AddWarning(warnings, "Renamed '" + std::string(legacy_key) +
++                                 "' to 'action' (MV3 form).");
++      }
++    }
++  } else if (const base::Value* action = manifest->Find(keys::kAction)) {
++    if (!manifest->contains(keys::kBrowserAction)) {
++      manifest->Set(keys::kBrowserAction, action->Clone());
++    }
++    manifest->Remove(keys::kAction);
++    AddWarning(warnings, "Renamed 'action' to 'browser_action' (MV2 form).");
++  }
++
++  TranslateWebAccessibleResources(manifest, is_mv3, warnings);
++  TranslateContentSecurityPolicy(manifest, is_mv3, warnings);
++  TranslateSidebarAction(manifest, is_mv3, warnings);
++  TranslateTheme(manifest, warnings);
++  return true;
++}
++
++}  // namespace extensions
+diff --git a/extensions/browser/install/firefox_manifest_translator.h b/extensions/browser/install/firefox_manifest_translator.h
+new file mode 100644
+index 0000000..fe7b5b1
+--- /dev/null
++++ b/extensions/browser/install/firefox_manifest_translator.h
+@@ -0,0 +1,95 @@
++// Copyright 2026 seasea1010
++// Use of this source code is governed by a BSD-style license that can be
++// found in the LICENSE file.
++
++#ifndef EXTENSIONS_BROWSER_INSTALL_FIREFOX_MANIFEST_TRANSLATOR_H_
++#define EXTENSIONS_BROWSER_INSTALL_FIREFOX_MANIFEST_TRANSLATOR_H_
++
++#include <optional>
++#include <string>
++#include <string_view>
++#include <vector>
++
++#include "base/files/file_path.h"
++#include "base/values.h"
++#include "extensions/common/extension_id.h"
++
++namespace extensions {
++
++// Lumo (patch 0055, task 46): support for installing Firefox add-ons
++// (.xpi packages) in Chromium. This file holds the package detection,
++// the deterministic extension-ID derivation, and the manifest
++// translation used by SandboxedUnpacker for such packages.
++
++// Returns true when |package_path| is a Firefox add-on package: a
++// file with an .xpi name whose contents are a plain ZIP archive
++// (the "PK\x03\x04" local-file-header magic), i.e. there is no CRX
++// header and no signature for Chromium to verify. Reads the first
++// bytes of the file; returns false on any I/O error.
++bool IsFirefoxPackageFile(const base::FilePath& package_path);
++
++// The add-on ID a Firefox manifest declares for itself:
++// browser_specific_settings.gecko.id, or the legacy
++// applications.gecko.id. Returns nullopt when the manifest declares
++// neither (or the value is not a non-empty string).
++std::optional<std::string> GetFirefoxGeckoId(
++    const base::DictValue& manifest);
++
++// Derives the deterministic Chromium extension ID for a Firefox
++// package: crx_file::id_util::GenerateId over the gecko ID when the
++// manifest declares one (AMO add-ons always do), so reinstalling or
++// updating the add-on keeps the same ID. When there is no gecko ID,
++// the ID is derived from the package bytes instead, so it stays
++// stable for byte-identical packages.
++ExtensionId DeriveFirefoxExtensionId(const base::DictValue& manifest,
++                                     std::string_view package_bytes);
++
++// Rewrites a Firefox add-on manifest, in place, into the closest
++// Chromium-equivalent form:
++//  * "key" and "update_url" are removed (a foreign signing key would
++//    silently re-derive a different extension ID on load, and the
++//    Firefox update-manifest format is not understood by Chromium's
++//    update client; updates arrive by reinstalling from AMO).
++//  * "developer" is mapped onto "author" / "homepage_url" when those
++//    are absent.
++//  * When both "options_ui" and "options_page" are present,
++//    "options_page" is dropped (Firefox prefers options_ui), and the
++//    Firefox-only "browser_style" option is removed.
++//  * The "menus" permission is renamed to "contextMenus" (also in
++//    "optional_permissions").
++//  * Host patterns move between "permissions" and
++//    "host_permissions" to match the manifest version: MV3 keeps
++//    them in "host_permissions" / "optional_host_permissions", MV2
++//    keeps them in "permissions" / "optional_permissions".
++//  * MV3 "background.scripts" becomes a generated service-worker
++//    loader file (written into |extension_root|) referenced by
++//    "background.service_worker"; an MV2 manifest that declares both
++//    "background.page" and "background.scripts" keeps the page.
++//  * "browser_action" / "page_action" become "action" in MV3, and
++//    "action" becomes "browser_action" in MV2.
++//  * "web_accessible_resources" entries are converted between the
++//    MV2 string form and the MV3 object form.
++//  * A string "content_security_policy" is wrapped into the MV3
++//    object form; a dictionary value in MV2 is dropped.
++//  * MV3 "sidebar_action.default_panel" is mirrored into
++//    "side_panel.default_path".
++//  * SVG icon references (extension icons, action icons, the theme
++//    frame image) are removed: Chromium's install-time image
++//    sanitizer cannot decode SVG and would fail the whole install.
++//  * A static "theme" is converted (color names and CSS color values
++//    Chromium themes cannot express are dropped individually); when
++//    nothing convertible remains, the "theme" key is dropped so the
++//    add-on still installs as a plain extension.
++// Every key that is dropped or rewritten is reported in |warnings|
++// (human-readable; the unpacker surfaces them as install warnings
++// and logs them). Keys with no Chromium meaning that Chromium safely
++// ignores (e.g. "browser_specific_settings" itself, which the
++// renderer shim keys off) are kept untouched. Returns false only
++// when a file that had to be generated could not be written.
++bool TranslateFirefoxManifest(base::DictValue* manifest,
++                              const base::FilePath& extension_root,
++                              std::vector<std::string>* warnings);
++
++}  // namespace extensions
++
++#endif  // EXTENSIONS_BROWSER_INSTALL_FIREFOX_MANIFEST_TRANSLATOR_H_
+diff --git a/extensions/browser/sandboxed_unpacker.cc b/extensions/browser/sandboxed_unpacker.cc
+index 8196d0a..4362d59 100644
+--- a/extensions/browser/sandboxed_unpacker.cc
++++ b/extensions/browser/sandboxed_unpacker.cc
+@@ -42,6 +42,7 @@
+ #include "extensions/browser/content_verifier/content_verifier_key.h"
+ #include "extensions/browser/extension_file_task_runner.h"
+ #include "extensions/browser/install/crx_install_error.h"
++#include "extensions/browser/install/firefox_manifest_translator.h"
+ #include "extensions/browser/install/sandboxed_unpacker_failure_reason.h"
+ #include "extensions/browser/install_stage.h"
+ #include "extensions/browser/json_file_sanitizer.h"
+@@ -287,6 +288,10 @@ void SandboxedUnpacker::StartWithCrx(const CRXFileInfo& crx_info) {
+   // We assume that we are started on the thread that the client wants us
+   // to do file IO on.
+   DCHECK(unpacker_io_task_runner_->RunsTasksInCurrentSequence());
++  // Lumo (patch 0055, task 46): detect a Firefox add-on package
++  // (.xpi) on the original path. The working copy made below is
++  // renamed to extension.crx, so the .xpi name only exists here.
++  is_firefox_package_ = IsFirefoxPackageFile(crx_info.path);
+   std::string expected_hash;
+   if (!crx_info.expected_hash.empty() &&
+       base::CommandLine::ForCurrentProcess()->HasSwitch(
+@@ -325,9 +330,27 @@ void SandboxedUnpacker::StartWithCrx(const CRXFileInfo& crx_info) {
+     return;
+   }
+ 
++  if (is_firefox_package_) {
++    // Lumo (patch 0055, task 46): re-check the working copy's magic
++    // bytes so the Firefox decision rests on the bytes that will
++    // actually be unzipped. If the file changed under us, fall
++    // through to CRX validation, which fails closed.
++    std::string header;
++    is_firefox_package_ =
++        base::ReadFileToStringWithMaxSize(temp_crx_path, &header, 4) &&
++        header == "PK\x03\x04";
++    if (is_firefox_package_) {
++      firefox_package_path_ = temp_crx_path;
++    }
++  }
++
+   client_->OnStageChanged(InstallationStage::kVerification);
+-  // Extract the public key and validate the package.
+-  if (!ValidateSignature(
++  // Extract the public key and validate the package. Firefox add-on
++  // packages carry no signature Chromium could verify and are
++  // accepted unsigned (Lumo patch 0055, task 46); the user still
++  // confirms the install through the regular install prompt.
++  if (!is_firefox_package_ &&
++      !ValidateSignature(
+           temp_crx_path, expected_hash,
+           format_verifier_override_.value_or(crx_info.required_format))) {
+     return;  // ValidateSignature() already reported the error.
+@@ -511,6 +534,52 @@ void SandboxedUnpacker::ReadManifestDone(
+     return;
+   }
+ 
++  if (is_firefox_package_) {
++    // Lumo (patch 0055, task 46): translate the Firefox manifest
++    // into its Chromium form, derive the deterministic extension ID,
++    // and validate the translated manifest. Translation warnings are
++    // logged and surfaced as install warnings so a dropped key never
++    // fails silently.
++    base::DictValue translated = dict->Clone();
++    std::vector<std::string> translation_warnings;
++    if (!TranslateFirefoxManifest(&translated, extension_root_,
++                                  &translation_warnings)) {
++      ReportUnpackExtensionFailed(
++          u"Failed to convert the Firefox add-on's manifest.");
++      return;
++    }
++    std::string package_bytes;
++    if (!base::ReadFileToString(firefox_package_path_, &package_bytes)) {
++      FailWithPackageError(
++          SandboxedUnpackerFailureReason::CRX_FILE_NOT_READABLE);
++      return;
++    }
++    extension_id_ = DeriveFirefoxExtensionId(translated, package_bytes);
++
++    std::u16string firefox_error;
++    scoped_refptr<Extension> firefox_extension(
++        Extension::Create(extension_root_, location_, translated,
++                          creation_flags_, extension_id_, &firefox_error));
++    if (!firefox_extension) {
++      ReportUnpackExtensionFailed(firefox_error);
++      return;
++    }
++    std::vector<InstallWarning> warnings;
++    if (!file_util::ValidateExtension(firefox_extension.get(),
++                                      &firefox_error, &warnings)) {
++      ReportUnpackExtensionFailed(firefox_error);
++      return;
++    }
++    for (const std::string& warning : translation_warnings) {
++      LOG(WARNING) << "Lumo: Firefox add-on manifest: " << warning;
++      warnings.emplace_back(warning);
++    }
++    firefox_extension->AddInstallWarnings(std::move(warnings));
++
++    UnpackExtensionSucceeded(std::move(translated));
++    return;
++  }
++
+   std::u16string error;
+   scoped_refptr<Extension> extension(
+       Extension::Create(extension_root_, location_, *dict, creation_flags_,
+@@ -560,9 +629,18 @@ void SandboxedUnpacker::UnpackExtensionSucceeded(base::DictValue manifest) {
+   }
+ 
+   std::u16string utf16_error;
+-  extension_ =
+-      Extension::Create(extension_root_, location_, final_manifest.value(),
+-                        Extension::REQUIRE_KEY | creation_flags_, &utf16_error);
++  if (is_firefox_package_) {
++    // Lumo (patch 0055, task 46): no 'key' to require; the ID
++    // derived in ReadManifestDone() is authoritative.
++    extension_ = Extension::Create(extension_root_, location_,
++                                   final_manifest.value(), creation_flags_,
++                                   extension_id_, &utf16_error);
++  } else {
++    extension_ =
++        Extension::Create(extension_root_, location_, final_manifest.value(),
++                          Extension::REQUIRE_KEY | creation_flags_,
++                          &utf16_error);
++  }
+ 
+   if (!extension_.get()) {
+     ReportFailure(SandboxedUnpackerFailureReason::INVALID_MANIFEST,
+@@ -1005,9 +1083,18 @@ std::optional<base::DictValue> SandboxedUnpacker::RewriteManifestFile(
+   // Add the public key extracted earlier to the parsed manifest and overwrite
+   // the original manifest. We do this to ensure the manifest doesn't contain an
+   // exploitable bug that could be used to compromise the browser.
+-  DCHECK(!public_key_.empty());
+   base::DictValue final_manifest = manifest.Clone();
+-  final_manifest.Set(manifest_keys::kPublicKey, public_key_);
++  if (is_firefox_package_) {
++    // Lumo (patch 0055, task 46): Firefox packages have no public
++    // key. The extension ID was derived from the add-on's gecko ID
++    // (or the package bytes) and is handed to Extension::Create
++    // explicitly, so no 'key' is written into the installed
++    // manifest (a foreign key would silently re-derive the ID).
++    final_manifest.Remove(manifest_keys::kPublicKey);
++  } else {
++    DCHECK(!public_key_.empty());
++    final_manifest.Set(manifest_keys::kPublicKey, public_key_);
++  }
+ 
+   {
+     std::string differential_fingerprint;
+diff --git a/extensions/browser/sandboxed_unpacker.h b/extensions/browser/sandboxed_unpacker.h
+index c8998e7..6fec75e 100644
+--- a/extensions/browser/sandboxed_unpacker.h
++++ b/extensions/browser/sandboxed_unpacker.h
+@@ -282,6 +282,19 @@ class SandboxedUnpacker : public ImageSanitizer::Client {
+   // Represents the extension we're unpacking.
+   scoped_refptr<Extension> extension_;
+ 
++  // Lumo (patch 0055, task 46): true when the package given to
++  // StartWithCrx() is a Firefox add-on (.xpi): a plain ZIP with no
++  // CRX header and no signature to verify. Such packages skip
++  // ValidateSignature(), get their manifest translated and their
++  // extension ID derived deterministically in ReadManifestDone()
++  // (see install/firefox_manifest_translator.h).
++  bool is_firefox_package_ = false;
++
++  // Lumo (patch 0055, task 46): the working copy of the Firefox
++  // package (inside temp_dir_). Read back in ReadManifestDone() when
++  // the extension ID has to be derived from the package bytes.
++  base::FilePath firefox_package_path_;
++
+   // The compressed verified contents extracted from the CRX header.
+   std::vector<uint8_t> compressed_verified_contents_;
+ 

@@ -1,0 +1,333 @@
+diff --git a/extensions/renderer/native_extension_bindings_system.cc b/extensions/renderer/native_extension_bindings_system.cc
+index 651e7d7..2fb8400 100644
+--- a/extensions/renderer/native_extension_bindings_system.cc
++++ b/extensions/renderer/native_extension_bindings_system.cc
+@@ -74,9 +74,11 @@
+ #include "v8/include/cppgc/allocation.h"
+ #include "v8/include/v8-context.h"
+ #include "v8/include/v8-cppgc.h"
++#include "v8/include/v8-exception.h"
+ #include "v8/include/v8-isolate.h"
+ #include "v8/include/v8-object.h"
+ #include "v8/include/v8-primitive.h"
++#include "v8/include/v8-script.h"
+ #include "v8/include/v8-template.h"
+ 
+ using perfetto::protos::pbzero::ChromeTrackEvent;
+@@ -453,6 +455,293 @@ void BrowserDevtoolsAccessor(v8::Local<v8::Name> name,
+   }
+ }
+ 
++// Lumo (patch 0057, task 46): the browser.* Promise shim script for
++// Firefox add-ons. Kept in sync with the design notes in the task 46
++// report: it wraps the callback-taking functions of the mirrored
++// browser.* namespaces so calls without a trailing callback return
++// Promises, adds the menus alias for contextMenus, storage /
++// contentSettings / proxy / privacy nested objects, and a minimal
++// sidebarAction adapter over sidePanel.
++constexpr std::string_view kLumoBrowserPromiseShimScript =
++    R"LUMO_SHIM(// Lumo (patch 0057, task 46): browser.* Promise shim for Firefox
++// add-ons. This script is embedded in
++// native_extension_bindings_system.cc and run once per extension
++// context whose manifest marks it as a Firefox add-on
++// (browser_specific_settings / applications). Chromium already
++// mirrors every chrome.* namespace onto `browser`, but in MV2 the
++// mirrored functions keep the callback contract and never return
++// Promises, so Firefox add-on code doing
++// `await browser.tabs.query(...)` breaks. This shim wraps the
++// callback-taking functions of the mirrored namespaces so that a
++// call without a trailing callback returns a Promise (resolved with
++// the callback's argument, rejected with chrome.runtime.lastError),
++// matching webextension-polyfill semantics. Calls that do pass a
++// callback are forwarded untouched. Synchronous APIs are not in the
++// wrap lists. Namespaces/methods that do not exist in Chromium are
++// skipped, so Firefox-only APIs stay undefined rather than faked.
++(function () {
++  'use strict';
++  if (typeof browser === 'undefined' || typeof chrome === 'undefined') {
++    return;
++  }
++  if (globalThis.__lumoBrowserPromiseShim) {
++    return;
++  }
++  globalThis.__lumoBrowserPromiseShim = true;
++
++  // When |preferReturnValue| is set, a non-undefined synchronous
++  // return value resolves the promise instead of the callback's
++  // argument. Only contextMenus.create gets this: in MV2 it returns
++  // the new menu item's id synchronously while its callback receives
++  // nothing, and Firefox resolves the promise with that id. Every
++  // other wrapped function is purely callback-driven; resolving from
++  // an incidental return value would settle the promise with junk.
++  function promisify(fn, preferReturnValue) {
++    return function (...args) {
++      if (args.length > 0 && typeof args[args.length - 1] === 'function') {
++        return fn.apply(this, args);
++      }
++      const self = this;
++      return new Promise((resolve, reject) => {
++        let settled = false;
++        const settleFromCallback = (result) => {
++          if (settled) {
++            return;
++          }
++          settled = true;
++          const err = chrome.runtime && chrome.runtime.lastError;
++          if (err) {
++            reject(new Error(err.message));
++          } else {
++            resolve(result);
++          }
++        };
++        try {
++          const ret = fn.apply(self, [...args, (result) => {
++            if (preferReturnValue) {
++              // The synchronous return value (checked just below)
++              // wins; defer the callback so it only settles the
++              // promise when there was no return value.
++              queueMicrotask(() => settleFromCallback(result));
++            } else {
++              settleFromCallback(result);
++            }
++          }]);
++          if (preferReturnValue && ret !== undefined && !settled) {
++            settled = true;
++            resolve(ret);
++          }
++        } catch (e) {
++          if (!settled) {
++            settled = true;
++            reject(e);
++          }
++        }
++      });
++    };
++  }
++
++  function wrapMethods(obj, names, returnValueNames) {
++    if (!obj) {
++      return;
++    }
++    for (const name of names) {
++      try {
++        if (typeof obj[name] === 'function') {
++          obj[name] = promisify(
++              obj[name],
++              !!returnValueNames && returnValueNames.includes(name));
++        }
++      } catch (e) {
++        // Non-writable property: leave the callback form in place.
++      }
++    }
++  }
++
++  function get(obj, key) {
++    try {
++      return obj[key];
++    } catch (e) {
++      return undefined;
++    }
++  }
++
++  const API_METHODS = {
++    action: ['setTitle', 'getTitle', 'setIcon', 'setPopup', 'getPopup',
++             'setBadgeText', 'getBadgeText', 'setBadgeBackgroundColor',
++             'getBadgeBackgroundColor', 'setBadgeTextColor',
++             'getBadgeTextColor', 'enable', 'disable', 'getUserSettings',
++             'openPopup', 'isEnabled', 'getBadgeTextColor'],
++    alarms: ['get', 'getAll'],
++    bookmarks: ['get', 'getChildren', 'getRecent', 'getTree', 'getSubTree',
++                'search', 'create', 'move', 'update', 'remove',
++                'removeTree'],
++    browserAction: ['setTitle', 'getTitle', 'setIcon', 'setPopup',
++                    'getPopup', 'setBadgeText', 'getBadgeText',
++                    'setBadgeBackgroundColor', 'getBadgeBackgroundColor',
++                    'enable', 'disable', 'openPopup'],
++    commands: ['getAll'],
++    contextMenus: ['create', 'update', 'remove', 'removeAll'],
++    cookies: ['get', 'getAll', 'set', 'remove', 'getAllCookieStores'],
++    declarativeNetRequest: ['getDynamicRules', 'updateDynamicRules',
++                            'getSessionRules', 'updateSessionRules',
++                            'getEnabledRulesets', 'updateEnabledRulesets',
++                            'getMatchedRules', 'setExtensionActionOptions',
++                            'updateStaticRules',
++                            'getAvailableStaticRuleCount',
++                            'testMatchOutcome'],
++    downloads: ['download', 'search', 'pause', 'resume', 'cancel',
++                'getFileIcon', 'erase', 'removeFile', 'acceptDanger'],
++    extension: ['isAllowedFileSchemeAccess', 'isAllowedIncognitoAccess'],
++    history: ['search', 'getVisits', 'addUrl', 'deleteUrl', 'deleteRange',
++              'deleteAll'],
++    i18n: ['getAcceptLanguages'],
++    identity: ['launchWebAuthFlow', 'getProfileUserInfo'],
++    idle: ['queryState', 'getAutoLockDelay'],
++    management: ['getAll', 'get', 'getSelf', 'setEnabled', 'uninstall',
++                 'uninstallSelf', 'launchApp',
++                 'getPermissionWarningsById',
++                 'getPermissionWarningsByManifest'],
++    notifications: ['create', 'update', 'clear', 'getAll',
++                    'getPermissionLevel'],
++    pageAction: ['setTitle', 'getTitle', 'setIcon', 'setPopup', 'getPopup',
++                 'show', 'hide', 'getBadgeText'],
++    permissions: ['contains', 'getAll', 'request', 'remove'],
++    runtime: ['getBackgroundPage', 'getPlatformInfo', 'openOptionsPage',
++              'sendMessage', 'setUninstallURL', 'requestUpdateCheck',
++              'getContexts'],
++    scripting: ['executeScript', 'insertCSS', 'removeCSS',
++                'registerContentScripts', 'getRegisteredContentScripts',
++                'updateContentScripts', 'unregisterContentScripts'],
++    search: ['get', 'query', 'search'],
++    sessions: ['getRecentlyClosed', 'getDevices', 'restore'],
++    tabs: ['get', 'getCurrent', 'create', 'duplicate', 'query', 'highlight',
++           'update', 'move', 'reload', 'remove', 'executeScript',
++           'insertCSS', 'removeCSS', 'sendMessage', 'captureVisibleTab',
++           'detectLanguage', 'discard', 'goForward', 'goBack', 'group',
++           'ungroup', 'setZoom', 'getZoom', 'setZoomSettings',
++           'getZoomSettings', 'print'],
++    topSites: ['get'],
++    webNavigation: ['getFrame', 'getAllFrames'],
++    windows: ['get', 'getCurrent', 'getLastFocused', 'getAll', 'create',
++              'update', 'remove'],
++  };
++
++  for (const ns of Object.keys(API_METHODS)) {
++    wrapMethods(get(browser, ns), API_METHODS[ns],
++                ns === 'contextMenus' ? ['create'] : undefined);
++  }
++
++  // storage: the async methods live one level down, on each area.
++  const storage = get(browser, 'storage');
++  if (storage) {
++    for (const area of ['local', 'sync', 'managed', 'session']) {
++      wrapMethods(get(storage, area),
++                  ['get', 'set', 'remove', 'clear', 'getBytesInUse',
++                   'setAccessLevel']);
++    }
++  }
++
++  // contentSettings: one object per content type, same shape.
++  const contentSettings = get(browser, 'contentSettings');
++  if (contentSettings) {
++    for (const type of ['cookies', 'images', 'javascript', 'location',
++                        'plugins', 'popups', 'notifications', 'fullscreen',
++                        'mouselock', 'microphone', 'camera',
++                        'automaticDownloads', 'midi', 'passwordSaving',
++                        'sslCertificates', 'protectedContent', 'clipboard',
++                        'sound', 'idleDetection']) {
++      wrapMethods(get(contentSettings, type),
++                  ['get', 'set', 'clear', 'getResourceIdentifiers']);
++    }
++  }
++
++  // proxy.settings and privacy.*.* have the get/set/clear shape too.
++  const proxy = get(browser, 'proxy');
++  if (proxy) {
++    wrapMethods(get(proxy, 'settings'), ['get', 'set', 'clear']);
++  }
++  const privacy = get(browser, 'privacy');
++  if (privacy) {
++    for (const group of ['network', 'services', 'websites']) {
++      const sub = get(privacy, group);
++      if (!sub) {
++        continue;
++      }
++      for (const key of Object.keys(sub)) {
++        wrapMethods(get(sub, key), ['get', 'set', 'clear']);
++      }
++    }
++  }
++
++  // menus is Firefox's name for contextMenus.
++  try {
++    if (!get(browser, 'menus') && get(browser, 'contextMenus')) {
++      browser.menus = browser.contextMenus;
++    }
++  } catch (e) {
++    // The global browser object is not extensible in this context.
++  }
++
++  // Minimal sidebarAction adapter on top of the MV3 sidePanel API:
++  // enough for add-ons that open/set their panel programmatically.
++  // (Translated MV3 manifests also get side_panel.default_path, so
++  // the panel itself is listed by the browser either way.)
++  try {
++    if (!get(browser, 'sidebarAction') && get(browser, 'sidePanel')) {
++      const sidePanel = browser.sidePanel;
++      const noop = () => Promise.resolve();
++      browser.sidebarAction = {
++        open: (options) => sidePanel.open(options || {}),
++        toggle: (options) => sidePanel.open(options || {}),
++        setPanel: (details) => sidePanel.setOptions({
++          tabId: details && details.tabId,
++          windowId: details && details.windowId,
++          path: details && details.panel,
++          enabled: true,
++        }),
++        getPanel: (details) =>
++            sidePanel.getOptions(details || {})
++                .then((options) => options && options.path),
++        setTitle: noop,
++        getTitle: () => Promise.resolve(''),
++        setIcon: noop,
++      };
++    }
++  } catch (e) {
++    // No sidePanel in this context (e.g. MV2): sidebarAction stays
++    // undefined, as before.
++  }
++})();
++)LUMO_SHIM";
++
++// Lumo (patch 0057, task 46): compiles and runs the browser.*
++// Promise shim in |v8_context|. Failures are logged, never fatal:
++// the add-on keeps the plain callback-style browser mirror.
++void RunLumoBrowserPromiseShim(v8::Local<v8::Context> v8_context,
++                               const ExtensionId& extension_id) {
++  v8::Isolate* isolate = v8_context->GetIsolate();
++  v8::HandleScope handle_scope(isolate);
++  v8::Context::Scope context_scope(v8_context);
++  v8::TryCatch try_catch(isolate);
++  v8::Local<v8::String> source;
++  if (!v8::String::NewFromUtf8(
++           isolate, kLumoBrowserPromiseShimScript.data(),
++           v8::NewStringType::kNormal,
++           static_cast<int>(kLumoBrowserPromiseShimScript.size()))
++           .ToLocal(&source)) {
++    LOG(WARNING) << "Lumo: browser.* shim source failed for extension "
++                 << extension_id;
++    return;
++  }
++  v8::Local<v8::Script> script;
++  if (!v8::Script::Compile(v8_context, source).ToLocal(&script) ||
++      script->Run(v8_context).IsEmpty()) {
++    LOG(WARNING) << "Lumo: browser.* promise shim failed for extension "
++                 << extension_id;
++  }
++}
++
+ // Returns true if the context appears to be the extension's devtools page (as
+ // declared in the manifest) or a frame nested within it, and it is hosted by
+ // the devtools frontend. Note: Checking for `chrome.devtools` being defined
+@@ -813,6 +1102,22 @@ void NativeExtensionBindingsSystem::UpdateBindingsForContext(
+   // contexts because they are guaranteed to have at least one API registered
+   // (e.g., 'runtime'), which will force the creation of the `browser` object
+   // in `set_accessor`.
++
++  // Lumo (patch 0057, task 46): Firefox add-ons expect browser.*
++  // functions to return Promises, but the MV2 mirror above keeps the
++  // callback contract (Promise support is schema-driven and off for
++  // MV2 APIs). For extension contexts whose manifest marks the
++  // extension as a Firefox add-on, install the promise shim now
++  // that the accessors are in place. The script is idempotent, so
++  // repeated binding updates are harmless.
++  if (extension && !is_webpage && set_accessor_on_browser &&
++      extension->manifest()) {
++    const base::DictValue* manifest_value = extension->manifest()->value();
++    if (manifest_value->contains("browser_specific_settings") ||
++        manifest_value->contains("applications")) {
++      RunLumoBrowserPromiseShim(v8_context, extension->id());
++    }
++  }
+ }
+ 
+ void NativeExtensionBindingsSystem::DispatchEventInContext(

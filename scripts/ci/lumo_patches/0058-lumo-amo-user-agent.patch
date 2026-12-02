@@ -1,0 +1,200 @@
+diff --git a/chrome/browser/BUILD.gn b/chrome/browser/BUILD.gn
+index 5737e34..2bfd107 100644
+--- a/chrome/browser/BUILD.gn
++++ b/chrome/browser/BUILD.gn
+@@ -864,6 +864,8 @@ source_set("core") {
+     "lumo/lumo_ui_font.h",
+     "lumo/lumo_github_extension_updater.cc",
+     "lumo/lumo_github_extension_updater.h",
++    "lumo/lumo_amo_user_agent_helper.cc",
++    "lumo/lumo_amo_user_agent_helper.h",
+     "lumo/lumo_upgrade_welcome.cc",
+     "lumo/lumo_upgrade_welcome.h",
+     "memory_details.cc",
+diff --git a/chrome/browser/lumo/lumo_amo_user_agent_helper.cc b/chrome/browser/lumo/lumo_amo_user_agent_helper.cc
+new file mode 100644
+index 0000000..f0017bb
+--- /dev/null
++++ b/chrome/browser/lumo/lumo_amo_user_agent_helper.cc
+@@ -0,0 +1,81 @@
++// Copyright 2026 seasea1010
++// Use of this source code is governed by a BSD-style license that can be
++// found in the LICENSE file.
++
++#include "chrome/browser/lumo/lumo_amo_user_agent_helper.h"
++
++#include "base/strings/string_util.h"
++#include "content/public/browser/navigation_handle.h"
++#include "content/public/browser/web_contents.h"
++#include "third_party/blink/public/common/user_agent/user_agent_metadata.h"
++#include "url/gurl.h"
++
++namespace lumo {
++
++namespace {
++
++// The Firefox release UA AMO checks for. AMO only sniffs the UA
++// string (it does not require Firefox's client-hints shape), so the
++// UA-CH metadata override is left unset.
++constexpr char kFirefoxUserAgent[] =
++    "Mozilla/5.0 (Windows NT 10.0; Win64; x64; rv:133.0) "
++    "Gecko/20100101 Firefox/133.0";
++
++constexpr char kAmoHost[] = "addons.mozilla.org";
++
++}  // namespace
++
++WEB_CONTENTS_USER_DATA_KEY_IMPL(LumoAmoUserAgentHelper)
++
++LumoAmoUserAgentHelper::LumoAmoUserAgentHelper(
++    content::WebContents* web_contents)
++    : content::WebContentsUserData<LumoAmoUserAgentHelper>(*web_contents),
++      content::WebContentsObserver(web_contents) {}
++
++LumoAmoUserAgentHelper::~LumoAmoUserAgentHelper() = default;
++
++// static
++bool LumoAmoUserAgentHelper::IsAmoUrl(const GURL& url) {
++  if (!url.SchemeIsHTTPOrHTTPS() || !url.has_host()) {
++    return false;
++  }
++  const std::string_view host = url.host_piece();
++  return host == kAmoHost ||
++         base::EndsWith(host, ".addons.mozilla.org",
++                        base::CompareCase::INSENSITIVE_ASCII);
++}
++
++void LumoAmoUserAgentHelper::DidStartNavigation(
++    content::NavigationHandle* navigation_handle) {
++  if (!navigation_handle->IsInMainFrame() ||
++      navigation_handle->IsSameDocument()) {
++    return;
++  }
++  content::WebContents* contents = web_contents();
++  if (!contents) {
++    return;
++  }
++  if (IsAmoUrl(navigation_handle->GetURL())) {
++    // Order matters (see the class comment): flag the navigation
++    // first, then install the override value the content layer reads
++    // when it rebuilds this navigation's headers.
++    navigation_handle->SetIsOverridingUserAgent(true);
++    if (!amo_override_applied_) {
++      saved_override_ = contents->GetUserAgentOverride();
++      blink::UserAgentOverride ua_override;
++      ua_override.ua_string_override = kFirefoxUserAgent;
++      contents->SetUserAgentOverride(ua_override,
++                                     /*override_in_new_tabs=*/false);
++      amo_override_applied_ = true;
++    }
++  } else if (amo_override_applied_) {
++    navigation_handle->SetIsOverridingUserAgent(false);
++    contents->SetUserAgentOverride(
++        saved_override_.value_or(blink::UserAgentOverride()),
++        /*override_in_new_tabs=*/false);
++    saved_override_.reset();
++    amo_override_applied_ = false;
++  }
++}
++
++}  // namespace lumo
+diff --git a/chrome/browser/lumo/lumo_amo_user_agent_helper.h b/chrome/browser/lumo/lumo_amo_user_agent_helper.h
+new file mode 100644
+index 0000000..390e5a1
+--- /dev/null
++++ b/chrome/browser/lumo/lumo_amo_user_agent_helper.h
+@@ -0,0 +1,72 @@
++// Copyright 2026 seasea1010
++// Use of this source code is governed by a BSD-style license that can be
++// found in the LICENSE file.
++
++#ifndef CHROME_BROWSER_LUMO_LUMO_AMO_USER_AGENT_HELPER_H_
++#define CHROME_BROWSER_LUMO_LUMO_AMO_USER_AGENT_HELPER_H_
++
++#include <optional>
++
++#include "content/public/browser/web_contents_observer.h"
++#include "content/public/browser/web_contents_user_data.h"
++#include "third_party/blink/public/common/user_agent/user_agent_metadata.h"
++
++namespace content {
++class NavigationHandle;
++class WebContents;
++}  // namespace content
++
++class GURL;
++
++namespace lumo {
++
++// Lumo (patch 0058, task 46): per-tab helper that makes requests to
++// addons.mozilla.org (AMO) carry a Firefox user-agent, so AMO offers
++// its "Add to Firefox" install flow (which ends in an .xpi download
++// that patch 0056 turns into a normal install prompt) instead of
++// telling the user to download Firefox. The browser-wide UA is never
++// changed: the override is installed on the tab's WebContents only
++// while the tab navigates on AMO, and removed again when it leaves.
++//
++// How it works: at DidStartNavigation for a main-frame navigation to
++// AMO, the navigation is flagged with
++// NavigationHandle::SetIsOverridingUserAgent(true) (the API meant to
++// be called from exactly this observer point; the content layer then
++// rebuilds the request headers and the commit params with the
++// override) and the WebContents UA override is set to the Firefox
++// string. Navigating away clears both. Known limits: a server
++// redirect chain that *enters* AMO mid-chain keeps the UA of the
++// navigation's first request (the next fresh navigation is fixed),
++// and prerendered pages are not covered.
++class LumoAmoUserAgentHelper
++    : public content::WebContentsUserData<LumoAmoUserAgentHelper>,
++      public content::WebContentsObserver {
++ public:
++  explicit LumoAmoUserAgentHelper(content::WebContents* web_contents);
++  LumoAmoUserAgentHelper(const LumoAmoUserAgentHelper&) = delete;
++  LumoAmoUserAgentHelper& operator=(const LumoAmoUserAgentHelper&) = delete;
++  ~LumoAmoUserAgentHelper() override;
++
++  // content::WebContentsObserver:
++  void DidStartNavigation(
++      content::NavigationHandle* navigation_handle) override;
++
++ private:
++  friend class content::WebContentsUserData<LumoAmoUserAgentHelper>;
++
++  static bool IsAmoUrl(const GURL& url);
++
++  // True while this tab's WebContents UA override holds the Firefox
++  // string installed by this helper. The override that was in place
++  // before (usually empty; could be a DevTools emulation override)
++  // is saved in |saved_override_| and restored when the tab leaves
++  // AMO, so this helper never destroys an override it did not set.
++  bool amo_override_applied_ = false;
++  std::optional<blink::UserAgentOverride> saved_override_;
++
++  WEB_CONTENTS_USER_DATA_KEY_DECL();
++};
++
++}  // namespace lumo
++
++#endif  // CHROME_BROWSER_LUMO_LUMO_AMO_USER_AGENT_HELPER_H_
+diff --git a/chrome/browser/ui/tab_helpers.cc b/chrome/browser/ui/tab_helpers.cc
+index f7e2862..1af8851 100644
+--- a/chrome/browser/ui/tab_helpers.cc
++++ b/chrome/browser/ui/tab_helpers.cc
+@@ -20,6 +20,7 @@
+ #include "chrome/browser/browser_process.h"
+ #include "chrome/browser/buildflags.h"
+ #include "chrome/browser/chained_back_navigation_tracker.h"
++#include "chrome/browser/lumo/lumo_amo_user_agent_helper.h"
+ #include "chrome/browser/chrome_content_browser_client.h"
+ #include "chrome/browser/commerce/shopping_service_factory.h"
+ #include "chrome/browser/content_settings/host_content_settings_map_factory.h"
+@@ -307,6 +308,9 @@ void TabHelpers::AttachTabHelpers(WebContents* web_contents,
+     BreadcrumbManagerTabHelper::CreateForWebContents(web_contents);
+   }
+   ChainedBackNavigationTracker::CreateForWebContents(web_contents);
++  // Lumo (patch 0058, task 46): per-tab Firefox user-agent override
++  // for addons.mozilla.org only.
++  lumo::LumoAmoUserAgentHelper::CreateForWebContents(web_contents);
+   chrome_browser_net::NetErrorTabHelper::CreateForWebContents(web_contents);
+   // Password manager and password reuse detection rely on ChromeAutofillClient
+   // initialized by browser autofill, which is gated by enable_browser_autofill.
