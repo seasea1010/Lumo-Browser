@@ -283,7 +283,7 @@ index 651e7d7..2fb8400 100644
 +// the add-on keeps the plain callback-style browser mirror.
 +void RunLumoBrowserPromiseShim(v8::Local<v8::Context> v8_context,
 +                               const ExtensionId& extension_id) {
-+  v8::Isolate* isolate = v8_context->GetIsolate();
++  v8::Isolate* isolate = v8::Isolate::GetCurrent();
 +  v8::HandleScope handle_scope(isolate);
 +  v8::Context::Scope context_scope(v8_context);
 +  v8::TryCatch try_catch(isolate);

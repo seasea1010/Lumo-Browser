@@ -44,7 +44,7 @@ index 0000000..f0017bb
 +
 +}  // namespace
 +
-+WEB_CONTENTS_USER_DATA_KEY_IMPL(LumoAmoUserAgentHelper)
++WEB_CONTENTS_USER_DATA_KEY_IMPL(LumoAmoUserAgentHelper);
 +
 +LumoAmoUserAgentHelper::LumoAmoUserAgentHelper(
 +    content::WebContents* web_contents)
@@ -58,7 +58,7 @@ index 0000000..f0017bb
 +  if (!url.SchemeIsHTTPOrHTTPS() || !url.has_host()) {
 +    return false;
 +  }
-+  const std::string_view host = url.host_piece();
++  const std::string_view host = url.host();
 +  return host == kAmoHost ||
 +         base::EndsWith(host, ".addons.mozilla.org",
 +                        base::CompareCase::INSENSITIVE_ASCII);

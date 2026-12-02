@@ -152,7 +152,7 @@ index 0000000..f74c3bc
 +  if (to_host_permissions) {
 +    base::ListValue hosts;
 +    if (const base::ListValue* existing = manifest->FindList(host_key)) {
-+      hosts = existing->Clone().GetList();
++      hosts = existing->Clone();
 +    }
 +    if (const base::ListValue* list = manifest->FindList(key)) {
 +      manifest->Set(key, MapPermissionList(*list, /*split_hosts=*/true,
@@ -173,7 +173,7 @@ index 0000000..f74c3bc
 +  if (const base::ListValue* host_list = manifest->FindList(host_key)) {
 +    base::ListValue merged;
 +    if (const base::ListValue* list = manifest->FindList(key)) {
-+      merged = list->Clone().GetList();
++      merged = list->Clone();
 +    }
 +    AppendListEntries(&merged, *host_list);
 +    manifest->Set(key, std::move(merged));

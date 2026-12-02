@@ -249,7 +249,7 @@ index 0000000..0aa4eec
 +  gfx::NativeWindow owning_window =
 +      platform_util::GetTopLevel(web_contents->GetNativeView());
 +  select_file_dialog_->SelectFile(
-+      ui::SelectFileDialog::SELECT_EXISTING_FILE,
++      ui::SelectFileDialog::SELECT_OPEN_FILE,
 +      l10n_util::GetStringUTF16(IDS_EXTENSIONS_LUMO_XPI_DIALOG_TITLE),
 +      base::FilePath(), &file_type_info, /*file_type_index=*/0,
 +      base::FilePath::StringType(), owning_window);
