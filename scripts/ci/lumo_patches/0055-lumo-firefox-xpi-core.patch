@@ -26,16 +26,19 @@ new file mode 100644
 index 0000000..f74c3bc
 --- /dev/null
 +++ b/extensions/browser/install/firefox_manifest_translator.cc
-@@ -0,0 +1,793 @@
+@@ -0,0 +1,806 @@
 +// Copyright 2026 seasea1010
 +// Use of this source code is governed by a BSD-style license that can be
 +// found in the LICENSE file.
 +
 +#include "extensions/browser/install/firefox_manifest_translator.h"
 +
++#include <array>
 +#include <cstdint>
++#include <cstring>
 +#include <utility>
 +
++#include "base/files/file.h"
 +#include "base/files/file_util.h"
 +#include "base/logging.h"
 +#include "base/strings/string_number_conversions.h"
@@ -687,17 +690,27 @@ index 0000000..f74c3bc
 +
 +}  // namespace
 +
++bool HasZipPackageMagic(const base::FilePath& package_path) {
++  base::File file(package_path,
++                  base::File::FLAG_OPEN | base::File::FLAG_READ);
++  if (!file.IsValid()) {
++    return false;
++  }
++  // Read the bytes with base::File directly:
++  // base::ReadFileToStringWithMaxSize() returns false whenever the
++  // file is larger than the requested size, which is every real
++  // package, so it cannot be used to peek at the first bytes.
++  std::array<uint8_t, 4> header;
++  return file.ReadAndCheck(0, header) &&
++         std::memcmp(header.data(), "PK\x03\x04", header.size()) == 0;
++}
++
 +bool IsFirefoxPackageFile(const base::FilePath& package_path) {
 +  if (!package_path.MatchesExtension(FILE_PATH_LITERAL(".xpi"))) {
 +    return false;
 +  }
-+  std::string header;
-+  if (!base::ReadFileToStringWithMaxSize(package_path, &header, 4) ||
-+      header.size() != 4) {
-+    return false;
-+  }
 +  // ZIP local file header; a CRX starts with "Cr24" instead.
-+  return header == "PK\x03\x04";
++  return HasZipPackageMagic(package_path);
 +}
 +
 +std::optional<std::string> GetFirefoxGeckoId(
@@ -825,7 +838,7 @@ new file mode 100644
 index 0000000..fe7b5b1
 --- /dev/null
 +++ b/extensions/browser/install/firefox_manifest_translator.h
-@@ -0,0 +1,95 @@
+@@ -0,0 +1,102 @@
 +// Copyright 2026 seasea1010
 +// Use of this source code is governed by a BSD-style license that can be
 +// found in the LICENSE file.
@@ -855,6 +868,13 @@ index 0000000..fe7b5b1
 +// header and no signature for Chromium to verify. Reads the first
 +// bytes of the file; returns false on any I/O error.
 +bool IsFirefoxPackageFile(const base::FilePath& package_path);
++
++// Returns true when the file at |package_path| starts with the ZIP
++// local-file-header magic ("PK\x03\x04"). Unlike
++// IsFirefoxPackageFile() this does not look at the file name, so it
++// can re-check a working copy whose name is no longer trusted to
++// end in .xpi. Returns false on any I/O error.
++bool HasZipPackageMagic(const base::FilePath& package_path);
 +
 +// The add-on ID a Firefox manifest declares for itself:
 +// browser_specific_settings.gecko.id, or the legacy
@@ -938,13 +958,13 @@ index 8196d0a..4362d59 100644
    // to do file IO on.
    DCHECK(unpacker_io_task_runner_->RunsTasksInCurrentSequence());
 +  // Lumo (patch 0055, task 46): detect a Firefox add-on package
-+  // (.xpi) on the original path. The working copy made below is
-+  // renamed to extension.crx, so the .xpi name only exists here.
++  // (.xpi) on the original path; the working copy made below is
++  // re-checked by magic bytes before it is trusted.
 +  is_firefox_package_ = IsFirefoxPackageFile(crx_info.path);
    std::string expected_hash;
    if (!crx_info.expected_hash.empty() &&
        base::CommandLine::ForCurrentProcess()->HasSwitch(
-@@ -325,9 +330,27 @@ void SandboxedUnpacker::StartWithCrx(const CRXFileInfo& crx_info) {
+@@ -325,9 +330,24 @@ void SandboxedUnpacker::StartWithCrx(const CRXFileInfo& crx_info) {
      return;
    }
  
@@ -953,10 +973,7 @@ index 8196d0a..4362d59 100644
 +    // bytes so the Firefox decision rests on the bytes that will
 +    // actually be unzipped. If the file changed under us, fall
 +    // through to CRX validation, which fails closed.
-+    std::string header;
-+    is_firefox_package_ =
-+        base::ReadFileToStringWithMaxSize(temp_crx_path, &header, 4) &&
-+        header == "PK\x03\x04";
++    is_firefox_package_ = HasZipPackageMagic(temp_crx_path);
 +    if (is_firefox_package_) {
 +      firefox_package_path_ = temp_crx_path;
 +    }
@@ -974,7 +991,7 @@ index 8196d0a..4362d59 100644
            temp_crx_path, expected_hash,
            format_verifier_override_.value_or(crx_info.required_format))) {
      return;  // ValidateSignature() already reported the error.
-@@ -511,6 +534,52 @@ void SandboxedUnpacker::ReadManifestDone(
+@@ -511,6 +531,52 @@ void SandboxedUnpacker::ReadManifestDone(
      return;
    }
  
@@ -1027,7 +1044,7 @@ index 8196d0a..4362d59 100644
    std::u16string error;
    scoped_refptr<Extension> extension(
        Extension::Create(extension_root_, location_, *dict, creation_flags_,
-@@ -560,9 +629,18 @@ void SandboxedUnpacker::UnpackExtensionSucceeded(base::DictValue manifest) {
+@@ -560,9 +626,18 @@ void SandboxedUnpacker::UnpackExtensionSucceeded(base::DictValue manifest) {
    }
  
    std::u16string utf16_error;
@@ -1049,7 +1066,7 @@ index 8196d0a..4362d59 100644
  
    if (!extension_.get()) {
      ReportFailure(SandboxedUnpackerFailureReason::INVALID_MANIFEST,
-@@ -1005,9 +1083,18 @@ std::optional<base::DictValue> SandboxedUnpacker::RewriteManifestFile(
+@@ -1005,9 +1080,18 @@ std::optional<base::DictValue> SandboxedUnpacker::RewriteManifestFile(
    // Add the public key extracted earlier to the parsed manifest and overwrite
    // the original manifest. We do this to ensure the manifest doesn't contain an
    // exploitable bug that could be used to compromise the browser.

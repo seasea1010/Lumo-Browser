@@ -16,14 +16,17 @@ new file mode 100644
 index 0000000..f0017bb
 --- /dev/null
 +++ b/chrome/browser/lumo/lumo_amo_user_agent_helper.cc
-@@ -0,0 +1,81 @@
+@@ -0,0 +1,153 @@
 +// Copyright 2026 seasea1010
 +// Use of this source code is governed by a BSD-style license that can be
 +// found in the LICENSE file.
 +
 +#include "chrome/browser/lumo/lumo_amo_user_agent_helper.h"
 +
++#include <string>
++
 +#include "base/strings/string_util.h"
++#include "chrome/browser/lumo/lumo_debug_log.h"
 +#include "content/public/browser/navigation_handle.h"
 +#include "content/public/browser/web_contents.h"
 +#include "third_party/blink/public/common/user_agent/user_agent_metadata.h"
@@ -70,31 +73,100 @@ index 0000000..f0017bb
 +      navigation_handle->IsSameDocument()) {
 +    return;
 +  }
++  if (IsAmoUrl(navigation_handle->GetURL())) {
++    ApplyOverride(navigation_handle, "navigation start");
++  } else if (amo_override_applied_) {
++    RestoreOverride(navigation_handle, "navigation start");
++  }
++}
++
++void LumoAmoUserAgentHelper::DidRedirectNavigation(
++    content::NavigationHandle* navigation_handle) {
++  if (!navigation_handle->IsInMainFrame() || amo_override_applied_) {
++    return;
++  }
++  // DidStartNavigation only sees the first URL of a redirect chain,
++  // so a chain that enters AMO on a later hop (shortened links,
++  // redirector pages) reached AMO with the real UA. Re-check the
++  // whole chain when a redirect lands.
++  for (const GURL& url : navigation_handle->GetRedirectChain()) {
++    if (IsAmoUrl(url)) {
++      ApplyOverride(navigation_handle, "redirect chain entered AMO");
++      return;
++    }
++  }
++}
++
++void LumoAmoUserAgentHelper::DidFinishNavigation(
++    content::NavigationHandle* navigation_handle) {
++  if (!navigation_handle->IsInMainFrame() ||
++      navigation_handle->IsSameDocument() ||
++      !navigation_handle->HasCommitted()) {
++    return;
++  }
++  // Last word: judge by the URL that actually committed. This
++  // catches chains whose AMO hop was only visible at the end, and
++  // undoes the override when a navigation that started on AMO
++  // committed somewhere else.
++  if (IsAmoUrl(navigation_handle->GetURL())) {
++    if (!amo_override_applied_) {
++      ApplyOverride(nullptr, "navigation finish");
++    }
++  } else if (amo_override_applied_) {
++    RestoreOverride(nullptr, "navigation finish");
++  }
++}
++
++void LumoAmoUserAgentHelper::ApplyOverride(
++    content::NavigationHandle* navigation_handle,
++    const char* reason) {
 +  content::WebContents* contents = web_contents();
 +  if (!contents) {
 +    return;
 +  }
-+  if (IsAmoUrl(navigation_handle->GetURL())) {
++  if (navigation_handle) {
 +    // Order matters (see the class comment): flag the navigation
 +    // first, then install the override value the content layer reads
-+    // when it rebuilds this navigation's headers.
++    // when it rebuilds this navigation's headers. A null handle means
++    // the navigation has already committed; only the WebContents
++    // override (used by later requests and navigations) is updated.
 +    navigation_handle->SetIsOverridingUserAgent(true);
-+    if (!amo_override_applied_) {
-+      saved_override_ = contents->GetUserAgentOverride();
-+      blink::UserAgentOverride ua_override;
-+      ua_override.ua_string_override = kFirefoxUserAgent;
-+      contents->SetUserAgentOverride(ua_override,
-+                                     /*override_in_new_tabs=*/false);
-+      amo_override_applied_ = true;
-+    }
-+  } else if (amo_override_applied_) {
-+    navigation_handle->SetIsOverridingUserAgent(false);
-+    contents->SetUserAgentOverride(
-+        saved_override_.value_or(blink::UserAgentOverride()),
-+        /*override_in_new_tabs=*/false);
-+    saved_override_.reset();
-+    amo_override_applied_ = false;
 +  }
++  if (amo_override_applied_) {
++    return;
++  }
++  saved_override_ = contents->GetUserAgentOverride();
++  blink::UserAgentOverride ua_override;
++  ua_override.ua_string_override = kFirefoxUserAgent;
++  contents->SetUserAgentOverride(ua_override,
++                                 /*override_in_new_tabs=*/false);
++  amo_override_applied_ = true;
++  lumo::debug::RecordMilestone(
++      "amo-user-agent", lumo::debug::MilestonePhase::kSucceeded,
++      std::string("override applied: ") + reason);
++}
++
++void LumoAmoUserAgentHelper::RestoreOverride(
++    content::NavigationHandle* navigation_handle,
++    const char* reason) {
++  content::WebContents* contents = web_contents();
++  if (!contents) {
++    return;
++  }
++  if (navigation_handle) {
++    navigation_handle->SetIsOverridingUserAgent(false);
++  }
++  if (!amo_override_applied_) {
++    return;
++  }
++  contents->SetUserAgentOverride(
++      saved_override_.value_or(blink::UserAgentOverride()),
++      /*override_in_new_tabs=*/false);
++  saved_override_.reset();
++  amo_override_applied_ = false;
++  lumo::debug::RecordMilestone(
++      "amo-user-agent", lumo::debug::MilestonePhase::kSucceeded,
++      std::string("override restored: ") + reason);
 +}
 +
 +}  // namespace lumo
@@ -103,7 +175,7 @@ new file mode 100644
 index 0000000..390e5a1
 --- /dev/null
 +++ b/chrome/browser/lumo/lumo_amo_user_agent_helper.h
-@@ -0,0 +1,72 @@
+@@ -0,0 +1,97 @@
 +// Copyright 2026 seasea1010
 +// Use of this source code is governed by a BSD-style license that can be
 +// found in the LICENSE file.
@@ -140,10 +212,17 @@ index 0000000..390e5a1
 +// be called from exactly this observer point; the content layer then
 +// rebuilds the request headers and the commit params with the
 +// override) and the WebContents UA override is set to the Firefox
-+// string. Navigating away clears both. Known limits: a server
-+// redirect chain that *enters* AMO mid-chain keeps the UA of the
-+// navigation's first request (the next fresh navigation is fixed),
-+// and prerendered pages are not covered.
++// string. Navigating away clears both. DidStartNavigation only sees
++// the first URL of a redirect chain, so DidRedirectNavigation
++// re-checks the whole chain and DidFinishNavigation re-checks the
++// committed URL, applying the override late when a chain enters AMO
++// mid-way. Every apply and restore is recorded with
++// lumo::debug::RecordMilestone (feature "amo-user-agent"), so
++// lumo-debug.log and the Monitor page show whether the spoof was in
++// effect for a given visit. Known limits: pages restored from the
++// back-forward cache fire no navigation events, so a restored AMO
++// page keeps whatever UA state the restore leaves it with, and
++// prerendered pages are not covered.
 +class LumoAmoUserAgentHelper
 +    : public content::WebContentsUserData<LumoAmoUserAgentHelper>,
 +      public content::WebContentsObserver {
@@ -156,11 +235,29 @@ index 0000000..390e5a1
 +  // content::WebContentsObserver:
 +  void DidStartNavigation(
 +      content::NavigationHandle* navigation_handle) override;
++  void DidRedirectNavigation(
++      content::NavigationHandle* navigation_handle) override;
++  void DidFinishNavigation(
++      content::NavigationHandle* navigation_handle) override;
 +
 + private:
 +  friend class content::WebContentsUserData<LumoAmoUserAgentHelper>;
 +
 +  static bool IsAmoUrl(const GURL& url);
++
++  // Installs the Firefox UA override (flagging |navigation_handle|
++  // first when one is given) and records a milestone. When the
++  // override is already in place only the navigation is flagged.
++  // |reason| names the observer point that asked for the override
++  // and lands in the milestone detail.
++  void ApplyOverride(content::NavigationHandle* navigation_handle,
++                     const char* reason);
++
++  // Removes the override again, restoring the one that was in place
++  // before (see |saved_override_|), and records a milestone. No-op
++  // when the override is not in place.
++  void RestoreOverride(content::NavigationHandle* navigation_handle,
++                       const char* reason);
 +
 +  // True while this tab's WebContents UA override holds the Firefox
 +  // string installed by this helper. The override that was in place
