@@ -3,7 +3,7 @@ new file mode 100644
 index 0000000..0000000
 --- /dev/null
 +++ b/chrome/browser/ui/webui/side_panel/customize_chrome/lumo_ntp_customize_handler.h
-@@ -100,0 +100,39 @@
+@@ -100,0 +100,40 @@
 +// Copyright 2026 The Lumo Authors
 +// Lumo NTP customization (patch 0051, task 38): WebUI message
 +// handler that bridges the Customize Chrome side panel and the
@@ -38,6 +38,7 @@ index 0000000..0000000
 +  void HandleSetTodos(const base::ListValue& args);
 +  void HandleSetBackgroundImage(const base::ListValue& args);
 +  void HandleGetLumoInfo(const base::ListValue& args);
++  void HandleReportFailure(const base::ListValue& args);
 +
 +  raw_ptr<PrefService> prefs_;
 +};
@@ -48,7 +49,7 @@ new file mode 100644
 index 0000000..0000000
 --- /dev/null
 +++ b/chrome/browser/ui/webui/side_panel/customize_chrome/lumo_ntp_customize_handler.cc
-@@ -100,0 +100,518 @@
+@@ -100,0 +100,540 @@
 +// Copyright 2026 The Lumo Authors
 +// Lumo NTP customization (patch 0051, task 38).
 +//
@@ -418,6 +419,10 @@ index 0000000..0000000
 +      "lumoNtpGetLumoInfo",
 +      base::BindRepeating(&LumoNtpCustomizeHandler::HandleGetLumoInfo,
 +                          base::Unretained(this)));
++  web_ui()->RegisterMessageCallback(
++      "lumoNtpReportFailure",
++      base::BindRepeating(&LumoNtpCustomizeHandler::HandleReportFailure,
++                          base::Unretained(this)));
 +}
 +
 +void LumoNtpCustomizeHandler::HandleGetConfig(
@@ -566,6 +571,24 @@ index 0000000..0000000
 +  info.Set("ntpCustomizeEnabled",
 +           base::FeatureList::IsEnabled(features::kLumoNtpCustomize));
 +  ResolveJavascriptCallback(*callback_id, base::Value(std::move(info)));
++}
++
++void LumoNtpCustomizeHandler::HandleReportFailure(
++    const base::ListValue& args) {
++  // (#65) The NTP renderer reports a startup failure (watchdog
++  // timeout or a rejected config) when it falls back to the
++  // standard NTP. The message is fire-and-forget: args[0] is a
++  // reason string, not a callback id, and nothing is resolved.
++  // Record it as a failed milestone so the failure lands in
++  // lumo-debug.log and on the Monitor page.
++  std::string reason = "unknown";
++  if (args.size() == 1 && args[0].is_string() &&
++      !args[0].GetString().empty()) {
++    reason = args[0].GetString();
++  }
++  lumo::debug::RecordMilestone("ntp-customize",
++                               lumo::debug::MilestonePhase::kFailed,
++                               "renderer fallback: " + reason);
 +}
 diff --git a/chrome/browser/ui/webui/side_panel/customize_chrome/customize_chrome_ui.cc b/chrome/browser/ui/webui/side_panel/customize_chrome/customize_chrome_ui.cc
 index 9cb5428..a3dd335 100644

@@ -5964,11 +5964,13 @@ _LUMO_RESUME_FIXUP_REPLACEMENTS = (
     (_LUMO_FONT_PAGE_TS_REL,
         b"import {LifetimeBrowserProxyImpl} from "
         b"'../lifetime_browser_proxy.js';\n",
-        b"import {LifetimeBrowserProxyImpl} from "
-        b"'../settings.js';\n",
+        b"import {LifetimeBrowserProxyImpl} from\n"
+        b"    '/shared/settings/lifetime_browser_proxy.js';\n",
         "lumo_font_page.ts: LifetimeBrowserProxyImpl import path "
-        "(patch 0047; the proxy lives in settings_shared and is "
-        "re-exported by settings.ts)",
+        "(patch 0047; #65: import the proxy from the shared module "
+        "directly instead of through the settings.ts barrel, which "
+        "also exports this page and so cycled back into the bundle "
+        "entry point)",
     ),
     (_LUMO_FONT_PAGE_TS_REL,
      b"    LifetimeBrowserProxyImpl.getInstance().restartBrowser();\n",

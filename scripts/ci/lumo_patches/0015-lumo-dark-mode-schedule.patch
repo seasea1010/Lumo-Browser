@@ -26,7 +26,22 @@ index 4cbe547..4a98928 100644
  #include "chrome/common/buildflags.h"
  #include "chrome/common/chrome_constants.h"
  #include "chrome/common/chrome_switches.h"
-@@ -366,6 +369,19 @@ void ThemeService::Init() {
+@@ -327,6 +330,14 @@ void ThemeService::RegisterProfilePrefs(
+   registry->RegisterIntegerPref(
+       prefs::kBrowserColorScheme,
+       std::to_underlying(ThemeService::BrowserColorScheme::kSystem));
++  // Lumo (patch 0015, #65): dark mode schedule bookkeeping: the
++  // last scheme the schedule itself wrote (-1 = it has never
++  // written one) and the stand-down flag set when the user
++  // overrides the schedule by changing the scheme manually.
++  registry->RegisterIntegerPref(prefs::kLumoDarkModeScheduleLastApplied,
++                                -1);
++  registry->RegisterBooleanPref(prefs::kLumoDarkModeScheduleUserOverride,
++                                false);
+   registry->RegisterIntegerPref(
+       prefs::kDeprecatedUserColorDoNotUse, SK_ColorTRANSPARENT,
+       user_prefs::PrefRegistrySyncable::SYNCABLE_PREF);
+@@ -366,6 +377,25 @@ void ThemeService::Init() {
  
    InitFromPrefs();
  
@@ -35,7 +50,13 @@ index 4cbe547..4a98928 100644
 +  // scheme. Apply the current time-of-day scheme right away and
 +  // re-check every minute. When the experiment is off, none of
 +  // this runs and the color scheme is left to the user/OS.
-+  if (base::FeatureList::IsEnabled(features::kLumoDarkModeSchedule)) {
++  // (#65) Once the user changes the scheme by hand, the
++  // schedule stands down for good (see ApplyLumoDarkModeSchedule);
++  // the stand-down is remembered in a pref, so it is honored
++  // here too and the timer is not even started.
++  if (base::FeatureList::IsEnabled(features::kLumoDarkModeSchedule) &&
++      !profile_->GetPrefs()->GetBoolean(
++          prefs::kLumoDarkModeScheduleUserOverride)) {
 +    ApplyLumoDarkModeSchedule();
 +    lumo_dark_mode_schedule_timer_.Start(
 +        FROM_HERE, base::Minutes(1),
@@ -46,7 +67,7 @@ index 4cbe547..4a98928 100644
    // ThemeObserver should be constructed before calling
    // OnExtensionServiceReady. Otherwise, the ThemeObserver won't be
    // constructed in time to observe the corresponding events.
-@@ -717,6 +733,20 @@ ThemeService::BrowserColorScheme ThemeService::GetBrowserColorScheme() const {
+@@ -717,6 +747,48 @@ ThemeService::BrowserColorScheme ThemeService::GetBrowserColorScheme() const {
        profile_->GetPrefs()->GetInteger(prefs::kBrowserColorScheme));
  }
  
@@ -54,14 +75,42 @@ index 4cbe547..4a98928 100644
 +  // Lumo (patch 0015): the night window is fixed at 19:00-07:00
 +  // local time. Only called while the kLumoDarkModeSchedule
 +  // experiment is enabled.
++  // (#65) The schedule must never silently override a scheme
++  // the user picked by hand. It remembers the last scheme it
++  // wrote in prefs::kLumoDarkModeScheduleLastApplied: if the
++  // current scheme differs from that, the user changed it
++  // manually, so the schedule sets
++  // prefs::kLumoDarkModeScheduleUserOverride, stops its timer
++  // and never touches the scheme again. A manual change to
++  // the very value the schedule would have written is
++  // indistinguishable from the schedule's own write, so the
++  // schedule keeps owning the scheme in that case.
++  PrefService* prefs = profile_->GetPrefs();
++  if (prefs->GetBoolean(prefs::kLumoDarkModeScheduleUserOverride)) {
++    lumo_dark_mode_schedule_timer_.Stop();
++    return;
++  }
++  const BrowserColorScheme current = GetBrowserColorScheme();
++  const int last_applied =
++      prefs->GetInteger(prefs::kLumoDarkModeScheduleLastApplied);
++  if (last_applied >= 0 &&
++      current != static_cast<BrowserColorScheme>(last_applied)) {
++    LOG(WARNING) << "Lumo dark mode schedule: color scheme was "
++                    "changed manually; schedule stands down.";
++    prefs->SetBoolean(prefs::kLumoDarkModeScheduleUserOverride, true);
++    lumo_dark_mode_schedule_timer_.Stop();
++    return;
++  }
 +  base::Time::Exploded exploded;
 +  base::Time::Now().LocalExplode(&exploded);
 +  const bool is_night = exploded.hour >= 19 || exploded.hour < 7;
 +  const BrowserColorScheme target =
 +      is_night ? BrowserColorScheme::kDark : BrowserColorScheme::kLight;
-+  if (GetBrowserColorScheme() != target) {
++  if (current != target) {
 +    SetBrowserColorScheme(target);
 +  }
++  prefs->SetInteger(prefs::kLumoDarkModeScheduleLastApplied,
++                    static_cast<int>(target));
 +}
 +
  bool ThemeService::BrowserUsesDarkColors() const {
@@ -79,7 +128,7 @@ index b5f70e3..7e925dc 100644
  #include "chrome/browser/search/background/theme_delegate.h"
  #include "chrome/browser/themes/browser_theme_provider_delegate.h"
  #include "chrome/browser/themes/theme_helper.h"
-@@ -200,6 +201,14 @@ class ThemeService : public KeyedService,
+@@ -200,6 +201,18 @@ class ThemeService : public KeyedService,
    // Gets the browser color scheme preference.
    virtual BrowserColorScheme GetBrowserColorScheme() const;
  
@@ -89,6 +138,10 @@ index b5f70e3..7e925dc 100644
 +  // once from Init() and then once a minute by
 +  // lumo_dark_mode_schedule_timer_ while the experiment is
 +  // enabled; a no-op when the scheme already matches.
++  // (#65) If the current scheme no longer equals the last one
++  // the schedule wrote, the user changed it manually: the
++  // schedule then stands down permanently (timer stopped, a
++  // pref remembers the stand-down across restarts).
 +  void ApplyLumoDarkModeSchedule();
 +
    // Returns true if either the browser color scheme is dark, or the browser
@@ -106,3 +159,24 @@ index b5f70e3..7e925dc 100644
    const raw_ref<const ThemeHelper> theme_helper_;
    scoped_refptr<CustomThemeSupplier> theme_supplier_;
  
+diff --git a/chrome/common/pref_names.h b/chrome/common/pref_names.h
+--- a/chrome/common/pref_names.h
++++ b/chrome/common/pref_names.h
+@@ -700,7 +700,17 @@
+ // Enum tracking the color scheme preference for the browser.
+ // Use `kBrowserColorScheme` only.
+ inline constexpr char kDeprecatedBrowserColorSchemeDoNotUse[] =
+     "browser.theme.color_scheme";
+ inline constexpr char kBrowserColorScheme[] = "browser.theme.color_scheme2";
++
++// Lumo dark mode schedule (patch 0015, #65): the last color
++// scheme the schedule itself wrote (a ThemeService::
++// BrowserColorScheme value, -1 = it has never written one),
++// and the stand-down flag set once the user changes the scheme
++// manually so the schedule never overrides the user again.
++inline constexpr char kLumoDarkModeScheduleLastApplied[] =
++    "lumo.dark_mode_schedule.last_applied";
++inline constexpr char kLumoDarkModeScheduleUserOverride[] =
++    "lumo.dark_mode_schedule.user_override";
+ 
+ // SkColor used to theme the browser for Chrome Refresh. The value

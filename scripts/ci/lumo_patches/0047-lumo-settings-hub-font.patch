@@ -592,7 +592,7 @@ new file mode 100644
 index 0000000..0000000
 --- /dev/null
 +++ b/chrome/browser/resources/settings/lumo_font_page/lumo_font_page.ts
-@@ -100,0 +100,96 @@
+@@ -100,0 +100,108 @@
 +// Copyright 2026 seasea1010
 +// Use of this source code is governed by a BSD-style license that can be
 +// found in the LICENSE file.
@@ -616,7 +616,13 @@ index 0000000..0000000
 +import {I18nMixinLit} from 'chrome://resources/cr_elements/i18n_mixin_lit.js';
 +import {CrLitElement} from 'chrome://resources/lit/v3_0/lit.rollup.js';
 +
-+import {LifetimeBrowserProxyImpl} from '../settings.js';
++// (#65) LifetimeBrowserProxyImpl is imported from the shared
++// module directly, not re-exported through '../settings.js':
++// the barrel also exports this page, so going through it made
++// this page the only settings page whose module graph cycles
++// back into the bundle entry point.
++import {LifetimeBrowserProxyImpl} from
++    '/shared/settings/lifetime_browser_proxy.js';
 +
 +import {getCss} from './lumo_font_page.css.js';
 +import {getHtml} from './lumo_font_page.html.js';
@@ -653,6 +659,12 @@ index 0000000..0000000
 +    super.connectedCallback();
 +    this.browserProxy_.getLumoUiFontInfo().then(info => {
 +      this.info_ = info;
++    }).catch(() => {
++      // (#65) If the info request fails, still present the
++      // page with an empty font list instead of leaving the
++      // picker hidden: the section, the current-font row and
++      // the restart button must always be reachable.
++      this.info_ = {currentFont: '', platformDefault: '', fonts: []};
 +    });
 +  }
 +

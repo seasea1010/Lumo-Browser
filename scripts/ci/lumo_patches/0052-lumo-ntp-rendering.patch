@@ -3,7 +3,7 @@ new file mode 100644
 index 0000000..0000000
 --- /dev/null
 +++ b/chrome/browser/resources/new_tab_page/lumo_ntp_customizer.ts
-@@ -100,0 +100,556 @@
+@@ -100,0 +100,594 @@
 +// Copyright 2026 The Lumo Authors
 +// Lumo NTP customization (patch 0052, task 38): renders the
 +// customized new tab page from the lumo.ntp.config dictionary
@@ -419,6 +419,11 @@ index 0000000..0000000
 +  if (!root || !config) {
 +    return;
 +  }
++  // (#65) The first successful render is what hides the
++  // standard NTP (CSS: html.lumo-ntp-active ntp-app). Until
++  // this runs, the standard NTP remains the visible fallback.
++  document.documentElement.classList.add('lumo-ntp-active');
++  document.documentElement.classList.remove('lumo-ntp-disabled');
 +  applyBackground(root);
 +  const layout = section('layout');
 +  root.style.maxWidth = `${num(layout['maxWidth'], 960)}px`;
@@ -511,6 +516,12 @@ index 0000000..0000000
 +  chrome.send('lumoNtpGetConfig', [(cfg: LumoConfig) => {
 +    const sanitized = sanitizeConfig(cfg);
 +    if (!sanitized) {
++      // (#65) On the initial load a rejected config means the
++      // startup chain failed: fall back to the standard NTP.
++      // On later refreshes keep the last good render instead.
++      if (!config) {
++        fallbackToStandardNtp('config-rejected');
++      }
 +      return;
 +    }
 +    const json = JSON.stringify(sanitized);
@@ -530,6 +541,23 @@ index 0000000..0000000
 +      render();
 +    }]);
 +  }]);
++}
++
++// (#65) Startup watchdog: the Lumo NTP replaces the standard
++// one only after its first successful render. If the
++// chrome.send chain (GetLumoInfo -> GetConfig -> GetContent)
++// stalls or fails anywhere, fall back to the standard NTP
++// instead of leaving a background-only page, and report the
++// failure once so it lands in lumo-debug.log on the browser
++// side (patch 0051's lumoNtpReportFailure handler).
++let lumoNtpFailureReported = false;
++function fallbackToStandardNtp(reason: string) {
++  document.documentElement.classList.remove('lumo-ntp-active');
++  document.documentElement.classList.add('lumo-ntp-disabled');
++  if (!lumoNtpFailureReported) {
++    lumoNtpFailureReported = true;
++    chrome.send('lumoNtpReportFailure', [reason]);
++  }
 +}
 +
 +document.addEventListener('DOMContentLoaded', () => {
@@ -559,6 +587,16 @@ index 0000000..0000000
 +    setInterval(refreshConfig, 5000);
 +    window.addEventListener('focus', refreshConfig);
 +  }]);
++  // (#65) If neither the Lumo render nor the feature-off path
++  // settled within 3 seconds, the startup chain is stuck: fall
++  // back to the standard NTP.
++  setTimeout(() => {
++    const classes = document.documentElement.classList;
++    if (!classes.contains('lumo-ntp-active') &&
++        !classes.contains('lumo-ntp-disabled')) {
++      fallbackToStandardNtp('startup-timeout');
++    }
++  }, 3000);
 +});
 diff --git a/chrome/browser/resources/new_tab_page/lumo_ntp_customizer.css b/chrome/browser/resources/new_tab_page/lumo_ntp_customizer.css
 new file mode 100644
@@ -586,15 +624,15 @@ index 0000000..0000000
 +
 +/* Audit S-01: while the Lumo root is in use, the standard NTP
 + * app is not shown (the two would otherwise stack and duplicate
-+ * the search box and shortcuts). When the kLumoNtpCustomize
-+ * feature is off, the renderer adds .lumo-ntp-disabled to the
-+ * document element (audit S-05) and the standard NTP returns. */
-+ntp-app {
++ * the search box and shortcuts). (#65) The standard app is
++ * hidden only once the Lumo side has rendered successfully
++ * (the renderer adds .lumo-ntp-active to the document element
++ * at that point): before that, and whenever the Lumo startup
++ * chain fails or times out, the standard NTP stays visible
++ * as the fallback. When the kLumoNtpCustomize feature is off,
++ * the renderer adds .lumo-ntp-disabled instead (audit S-05). */
++html.lumo-ntp-active ntp-app {
 +  display: none;
-+}
-+
-+html.lumo-ntp-disabled ntp-app {
-+  display: block;
 +}
 +
 +html.lumo-ntp-disabled #lumo-ntp-root {

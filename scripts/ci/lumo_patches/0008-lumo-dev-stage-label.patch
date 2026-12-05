@@ -25,7 +25,7 @@ index cb12e8a..44ef270 100644
  #include "ui/views/accessibility/view_accessibility.h"
  #include "ui/views/accessibility/view_accessibility_utils.h"
  #include "ui/views/animation/compositor_animation_runner.h"
-@@ -1042,6 +1044,31 @@ BrowserView::BrowserView(BrowserWindowInterface* browser)
+@@ -1042,6 +1044,39 @@ BrowserView::BrowserView(BrowserWindowInterface* browser)
    side_panel_content_transition_scrim_view_->layer()->SetOpacity(0.0f);
    side_panel_content_transition_scrim_view_->SetVisible(false);
  
@@ -44,9 +44,17 @@ index cb12e8a..44ef270 100644
 +  // never appeared (task 24).
 +  auto lumo_dev_stage_label = std::make_unique<views::Label>(
 +      l10n_util::GetStringUTF16(IDS_LUMO_DEV_STAGE_LABEL));
++  // (#65) The background is fully opaque on purpose: with the
++  // old 60%-alpha background the pill blended with bright page
++  // content until the white text had ~1.0 contrast and was
++  // unreadable in light mode. The fixed dark pill + white text
++  // pair reads the same over any content, and auto color
++  // readability stays off so Views never recolours the text
++  // against the painted background.
 +  lumo_dev_stage_label->SetEnabledColor(SK_ColorWHITE);
++  lumo_dev_stage_label->SetAutoColorReadabilityEnabled(false);
 +  lumo_dev_stage_label->SetBackground(views::CreateRoundedRectBackground(
-+      SkColorSetARGB(153, 32, 33, 36), 8.0f));
++      SkColorSetARGB(255, 32, 33, 36), 8.0f));
 +  lumo_dev_stage_label->SetPaintToLayer();
 +  lumo_dev_stage_label->layer()->SetFillsBoundsOpaquely(false);
 +  lumo_dev_stage_label->layer()->SetName("Lumo Dev Stage Label");
