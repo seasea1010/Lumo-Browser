@@ -675,6 +675,7 @@ jobs:
           path: lumo-windows-x64.zip
           if-no-files-found: error
           retention-days: 30
+          compression-level: 0
 
   publish-release:
     name: Publish to Lumo-Releases

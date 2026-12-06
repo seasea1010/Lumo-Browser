@@ -228,3 +228,4 @@ jobs:
           name: lumo-build-state-${{ inputs.stage }}
           path: ${{ env.BUILD_STATE_ZIP }}
           retention-days: 3
+          compression-level: 0
