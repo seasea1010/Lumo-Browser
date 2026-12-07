@@ -438,7 +438,7 @@ diff --git a/chrome/browser/lumo_embed/lumo_embed.h b/chrome/browser/lumo_embed/
 new file mode 100644
 --- /dev/null
 +++ b/chrome/browser/lumo_embed/lumo_embed.h
-@@ -0,0 +1,98 @@
+@@ -0,0 +1,105 @@
 +// Copyright 2026 seasea1010
 +// Use of this source code is governed by a BSD-style license that can be
 +// found in the LICENSE file.
@@ -450,6 +450,11 @@ new file mode 100644
 +#include <string>
 +
 +#include "ui/gfx/geometry/size.h"
++
++namespace base {
++template <typename T>
++class NoDestructor;
++}  // namespace base
 +
 +namespace aura {
 +class Window;
@@ -489,6 +494,8 @@ new file mode 100644
 +class EmbedSession {
 + public:
 +  static EmbedSession* Get();
++
++  friend class base::NoDestructor<EmbedSession>;
 +
 +  EmbedSession(const EmbedSession&) = delete;
 +  EmbedSession& operator=(const EmbedSession&) = delete;

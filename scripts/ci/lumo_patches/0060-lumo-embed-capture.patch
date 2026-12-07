@@ -102,7 +102,7 @@ diff --git a/chrome/browser/lumo_embed/lumo_embed_capture.cc b/chrome/browser/lu
 new file mode 100644
 --- /dev/null
 +++ b/chrome/browser/lumo_embed/lumo_embed_capture.cc
-@@ -0,0 +1,508 @@
+@@ -0,0 +1,509 @@
 +// Copyright 2026 seasea1010
 +// Use of this source code is governed by a BSD-style license that can be
 +// found in the LICENSE file.
@@ -258,7 +258,8 @@ new file mode 100644
 +        }
 +        size_ = gfx::Size(width, height);
 +        pixels_.resize(static_cast<size_t>(width) * height * 4);
-+        const uint8_t* src = mapping.memory<const uint8_t>() +
++        const uint8_t* src =
++            static_cast<const uint8_t*>(mapping.memory()) +
 +                             content_rect.y() * stride +
 +                             content_rect.x() * 4;
 +        for (int y = 0; y < height; ++y) {
