@@ -1,0 +1,276 @@
+diff --git a/chrome/browser/BUILD.gn b/chrome/browser/BUILD.gn
+--- a/chrome/browser/BUILD.gn
++++ b/chrome/browser/BUILD.gn
+@@ -863,3 +863,5 @@ source_set("core") {
+     "lumo_embed/lumo_embed_capture.cc",
+     "lumo_embed/lumo_embed_capture.h",
++    "lumo_embed/lumo_embed_input.cc",
++    "lumo_embed/lumo_embed_input.h",
+     "lumo/lumo_launch_notify.cc",
+@@ -1927,5 +1929,8 @@ source_set("core") {
+     deps += [
+       "//ui/aura",
++      "//content/public/browser",
++      "//ui/events",
++      "//url",
+       "//components/viz/common",
+       "//components/viz/host",
+       "//media",
+diff --git a/chrome/browser/lumo_embed/lumo_embed.cc b/chrome/browser/lumo_embed/lumo_embed.cc
+--- a/chrome/browser/lumo_embed/lumo_embed.cc
++++ b/chrome/browser/lumo_embed/lumo_embed.cc
+@@ -30,6 +30,7 @@
+ #include "chrome/browser/ui/browser_window/public/browser_window_interface.h"
+ #include "chrome/browser/ui/browser_window/public/global_browser_collection.h"
+ #include "chrome/browser/lumo_embed/lumo_embed_capture.h"
++#include "chrome/browser/lumo_embed/lumo_embed_input.h"
+ #include "chrome/browser/ui/views/frame/browser_view.h"
+ #include "ui/aura/window.h"
+ #include "ui/aura/window_occlusion_tracker.h"
+@@ -131,8 +132,10 @@
+ 
+   void HandleLine(const std::string& line) {
+     // P0 protocol, one command per line (see patches-draft README).
+-    // Input commands arrive with patch 0061; frame/shared-memory
+-    // announcements with patch 0060.
++    // Patch 0061: input/navigation commands first.
++    if (HandleInputLine(session_, line)) {
++      return;
++    }
+     if (line == "ping") {
+       session_->SendLine("pong");
+       return;
+diff --git a/chrome/browser/lumo_embed/lumo_embed_input.cc b/chrome/browser/lumo_embed/lumo_embed_input.cc
+new file mode 100644
+--- /dev/null
++++ b/chrome/browser/lumo_embed/lumo_embed_input.cc
+@@ -0,0 +1,197 @@
++// Copyright 2026 seasea1010
++// Use of this source code is governed by a BSD-style license that can be
++// found in the LICENSE file.
++
++#include "chrome/browser/lumo_embed/lumo_embed_input.h"
++
++#include "build/build_config.h"
++
++#if BUILDFLAG(IS_WIN)
++
++#include <cstdio>
++#include <string>
++
++#include "base/logging.h"
++#include "base/time/time.h"
++#include "chrome/browser/lumo_embed/lumo_embed.h"
++#include "chrome/browser/lumo_embed/lumo_embed_capture.h"
++#include "chrome/browser/ui/browser_window/public/browser_window_interface.h"
++#include "chrome/browser/ui/tabs/tab_strip_model.h"
++#include "content/public/browser/navigation_controller.h"
++#include "content/public/browser/web_contents.h"
++#include "ui/aura/window_tree_host.h"
++#include "ui/events/event.h"
++#include "ui/events/event_constants.h"
++#include "ui/events/event_sink.h"
++#include "ui/events/keycodes/dom/dom_code.h"
++#include "ui/events/keycodes/keyboard_codes.h"
++#include "ui/events/types/event_type.h"
++#include "ui/gfx/geometry/point_f.h"
++#include "ui/gfx/geometry/vector2d.h"
++#include "url/gurl.h"
++
++namespace lumo::embed {
++
++namespace {
++
++// Picks the host an input point belongs to: the topmost popup
++// layer containing the point, else the browser host. Returns the
++// point translated into that host's pixel coordinates.
++aura::WindowTreeHost* RoutePoint(EmbedSession* session,
++                                 int x,
++                                 int y,
++                                 gfx::PointF* local) {
++  if (session->capture()) {
++    auto layers = session->capture()->popup_layers();
++    for (auto it = layers.rbegin(); it != layers.rend(); ++it) {
++      const int lx = x - it->offset_px.x();
++      const int ly = y - it->offset_px.y();
++      if (lx >= 0 && ly >= 0 && lx < it->size_px.width() &&
++          ly < it->size_px.height()) {
++        *local = gfx::PointF(static_cast<float>(lx),
++                             static_cast<float>(ly));
++        return it->host;
++      }
++    }
++  }
++  *local = gfx::PointF(static_cast<float>(x), static_cast<float>(y));
++  return session->host();
++}
++
++int ButtonFlag(int button) {
++  switch (button) {
++    case 0:
++      return ui::EF_LEFT_MOUSE_BUTTON;
++    case 1:
++      return ui::EF_MIDDLE_MOUSE_BUTTON;
++    case 2:
++      return ui::EF_RIGHT_MOUSE_BUTTON;
++    default:
++      return 0;
++  }
++}
++
++void DispatchMouse(EmbedSession* session,
++                   ui::EventType type,
++                   int x,
++                   int y,
++                   int flags,
++                   int changed_button_flags) {
++  gfx::PointF local;
++  aura::WindowTreeHost* host = RoutePoint(session, x, y, &local);
++  if (!host) {
++    return;
++  }
++  ui::MouseEvent event(type, local, local, base::TimeTicks::Now(), flags,
++                       changed_button_flags);
++  host->GetEventSink()->OnEventFromSource(&event);
++}
++
++}  // namespace
++
++bool HandleInputLine(EmbedSession* session, const std::string& line) {
++  if (!session->attached()) {
++    return false;
++  }
++  int x = 0;
++  int y = 0;
++  int flags = 0;
++  int button = 0;
++
++  if (sscanf(line.c_str(), "move %d %d %d", &x, &y, &flags) == 3) {
++    const bool dragging = flags & (ui::EF_LEFT_MOUSE_BUTTON |
++                                   ui::EF_MIDDLE_MOUSE_BUTTON |
++                                   ui::EF_RIGHT_MOUSE_BUTTON);
++    DispatchMouse(session,
++                  dragging ? ui::EventType::kMouseDragged
++                           : ui::EventType::kMouseMoved,
++                  x, y, flags, 0);
++    return true;
++  }
++  if (sscanf(line.c_str(), "down %d %d %d %d", &button, &x, &y, &flags) ==
++      4) {
++    DispatchMouse(session, ui::EventType::kMousePressed, x, y,
++                  flags | ButtonFlag(button), ButtonFlag(button));
++    return true;
++  }
++  if (sscanf(line.c_str(), "up %d %d %d %d", &button, &x, &y, &flags) ==
++      4) {
++    DispatchMouse(session, ui::EventType::kMouseReleased, x, y,
++                  flags & ~ButtonFlag(button), ButtonFlag(button));
++    return true;
++  }
++  int wheel_x = 0;
++  int wheel_y = 0;
++  if (sscanf(line.c_str(), "wheel %d %d %d %d %d", &wheel_x, &wheel_y, &x,
++             &y, &flags) == 5) {
++    gfx::PointF local;
++    aura::WindowTreeHost* host = RoutePoint(session, x, y, &local);
++    if (host) {
++      // Offsets are in 120ths of a notch, y>0 = scroll up (the
++      // MouseWheelEvent convention); the host converts its own
++      // wheel units to this before sending.
++      ui::MouseWheelEvent event(gfx::Vector2d(wheel_x, wheel_y), local,
++                                local, base::TimeTicks::Now(), flags, 0);
++      host->GetEventSink()->OnEventFromSource(&event);
++    }
++    return true;
++  }
++  int vkey = 0;
++  int down = 0;
++  if (sscanf(line.c_str(), "key %d %d %d", &vkey, &flags, &down) == 3) {
++    // EF_IS_SYNTHESIZED keeps the event out of the IME (the real
++    // IME belongs to the host process; composition text arrives
++    // as "char" lines, and full IME composition is a later patch).
++    // KeyboardCode on Windows is the Win32 VK code, which is what
++    // the host sends. Esc arrives here as a plain key: closing
++    // the host UI is the host's own Shift+Esc decision, never
++    // intercepted on this side.
++    ui::KeyEvent event(
++        down ? ui::EventType::kKeyPressed : ui::EventType::kKeyReleased,
++        static_cast<ui::KeyboardCode>(vkey),
++        flags | ui::EF_IS_SYNTHESIZED, base::TimeTicks::Now());
++    session->host()->GetEventSink()->OnEventFromSource(&event);
++    return true;
++  }
++  int codepoint = 0;
++  if (sscanf(line.c_str(), "char %d %d", &codepoint, &flags) == 2 &&
++      codepoint > 0 && codepoint <= 0xFFFF) {
++    ui::KeyEvent event = ui::KeyEvent::FromCharacter(
++        static_cast<char16_t>(codepoint), ui::VKEY_UNKNOWN,
++        ui::DomCode::NONE, flags | ui::EF_IS_SYNTHESIZED,
++        base::TimeTicks::Now());
++    session->host()->GetEventSink()->OnEventFromSource(&event);
++    return true;
++  }
++  if (line.rfind("navigate ", 0) == 0) {
++    const GURL url(line.substr(9));
++    BrowserWindowInterface* browser = session->browser();
++    content::WebContents* web_contents =
++        browser && browser->GetTabStripModel()
++            ? browser->GetTabStripModel()->GetActiveWebContents()
++            : nullptr;
++    if (url.is_valid() && web_contents) {
++      content::NavigationController::LoadURLParams params(url);
++      web_contents->GetController().LoadURLWithParams(params);
++    } else {
++      LOG(WARNING) << "Lumo embed input: bad navigate: " << line;
++    }
++    return true;
++  }
++  return false;
++}
++
++}  // namespace lumo::embed
++
++#else  // !BUILDFLAG(IS_WIN)
++
++namespace lumo::embed {
++
++bool HandleInputLine(EmbedSession* /*session*/,
++                     const std::string& /*line*/) {
++  return false;
++}
++
++}  // namespace lumo::embed
++
++#endif  // BUILDFLAG(IS_WIN)
+diff --git a/chrome/browser/lumo_embed/lumo_embed_input.h b/chrome/browser/lumo_embed/lumo_embed_input.h
+new file mode 100644
+--- /dev/null
++++ b/chrome/browser/lumo_embed/lumo_embed_input.h
+@@ -0,0 +1,27 @@
++// Copyright 2026 seasea1010
++// Use of this source code is governed by a BSD-style license that can be
++// found in the LICENSE file.
++
++#ifndef CHROME_BROWSER_LUMO_EMBED_LUMO_EMBED_INPUT_H_
++#define CHROME_BROWSER_LUMO_EMBED_LUMO_EMBED_INPUT_H_
++
++#include <string>
++
++namespace lumo::embed {
++
++class EmbedSession;
++
++// Handles one host protocol line if it is an input/navigation
++// command (move/down/up/wheel/key/char/navigate). Returns false
++// when the line is not an input command. UI thread only.
++//
++// Coordinates are physical pixels in the captured frame (the same
++// space the host sees in shared memory), origin at the browser
++// window's top-left. They are forwarded to the window's event
++// sink as-is: WindowEventDispatcher expects raw pixels and
++// converts to DIP itself, so no scale-factor math happens here.
++bool HandleInputLine(EmbedSession* session, const std::string& line);
++
++}  // namespace lumo::embed
++
++#endif  // CHROME_BROWSER_LUMO_EMBED_LUMO_EMBED_INPUT_H_

@@ -1,0 +1,705 @@
+diff --git a/chrome/browser/BUILD.gn b/chrome/browser/BUILD.gn
+--- a/chrome/browser/BUILD.gn
++++ b/chrome/browser/BUILD.gn
+@@ -861,3 +861,5 @@ source_set("core") {
+     "lumo_embed/lumo_embed.cc",
+     "lumo_embed/lumo_embed.h",
++    "lumo_embed/lumo_embed_capture.cc",
++    "lumo_embed/lumo_embed_capture.h",
+     "lumo/lumo_launch_notify.cc",
+@@ -1925,5 +1927,12 @@ source_set("core") {
+     deps += [
+       "//ui/aura",
++      "//components/viz/common",
++      "//components/viz/host",
++      "//media",
++      "//media/capture/mojom:video_capture_buffer",
++      "//media/capture/mojom:video_capture_types",
++      "//mojo/public/cpp/bindings",
++      "//services/viz/privileged/mojom/compositing:compositing",
+       "//ui/compositor",
+       "//ui/gfx/geometry",
+       "//ui/views",
+diff --git a/chrome/browser/lumo_embed/lumo_embed.cc b/chrome/browser/lumo_embed/lumo_embed.cc
+--- a/chrome/browser/lumo_embed/lumo_embed.cc
++++ b/chrome/browser/lumo_embed/lumo_embed.cc
+@@ -29,6 +29,7 @@
+ #include "chrome/browser/ui/browser_window/public/browser_collection_observer.h"
+ #include "chrome/browser/ui/browser_window/public/browser_window_interface.h"
+ #include "chrome/browser/ui/browser_window/public/global_browser_collection.h"
++#include "chrome/browser/lumo_embed/lumo_embed_capture.h"
+ #include "chrome/browser/ui/views/frame/browser_view.h"
+ #include "ui/aura/window.h"
+ #include "ui/aura/window_occlusion_tracker.h"
+@@ -118,6 +119,10 @@
+       session_->content_window_ = nullptr;
+       session_->host_ = nullptr;
+       session_->hwnd_ = nullptr;
++      if (session_->capture_) {
++        session_->capture_->Stop();
++        session_->capture_.reset();
++      }
+       force_visible_.reset();
+       capture_lock_.reset();
+       enforce_timer_.Stop();
+@@ -206,6 +211,10 @@
+     LOG(INFO) << "Lumo embed: attached to browser window, hwnd="
+               << session_->hwnd_;
+     session_->SendLine("attached");
++    // Patch 0060: start capturing the root window (tab strip and
++    // toolbar included) plus any owned popup hosts.
++    session_->capture_ = std::make_unique<CaptureManager>(session_);
++    session_->capture_->Start();
+   }
+ 
+   // Parks the window offscreen, out of the taskbar/Alt-Tab, shown
+@@ -280,6 +289,13 @@
+       session_->SendLine("hello 1");
+       if (session_->attached()) {
+         session_->SendLine("attached");
++        // Patch 0060: re-announce the frame channel for hosts
++        // that connected after capture started.
++        if (session_->capture_ && !session_->capture_->shm_name().empty()) {
++          session_->SendLine("shm " + session_->capture_->shm_name() +
++                             " " +
++                             std::to_string(session_->capture_->shm_bytes()));
++        }
+       }
+       ReadLoop(pipe);
+     }).detach();
+diff --git a/chrome/browser/lumo_embed/lumo_embed.h b/chrome/browser/lumo_embed/lumo_embed.h
+--- a/chrome/browser/lumo_embed/lumo_embed.h
++++ b/chrome/browser/lumo_embed/lumo_embed.h
+@@ -20,6 +20,8 @@
+ class BrowserWindowInterface;
+ 
+ namespace lumo::embed {
++
++class CaptureManager;
+ 
+ // Command-line switch carrying the name of the named pipe the host
+ // (the Minecraft mod) created for this embedded session, e.g.
+@@ -78,6 +80,10 @@
+   // Handles one protocol line received from the host. UI thread.
+   void HandleLine(const std::string& line);
+ 
++  // Frame capture/compositing for the attached window (patch
++  // 0060). Null until attached.
++  CaptureManager* capture() const { return capture_.get(); }
++
+  private:
+   EmbedSession();
+   ~EmbedSession();
+@@ -91,6 +97,7 @@
+   aura::WindowTreeHost* host_ = nullptr;
+   void* hwnd_ = nullptr;
+   gfx::Size size_dip_{1280, 720};
++  std::unique_ptr<CaptureManager> capture_;
+ 
+   friend class Impl;
+ };
+diff --git a/chrome/browser/lumo_embed/lumo_embed_capture.cc b/chrome/browser/lumo_embed/lumo_embed_capture.cc
+new file mode 100644
+--- /dev/null
++++ b/chrome/browser/lumo_embed/lumo_embed_capture.cc
+@@ -0,0 +1,508 @@
++// Copyright 2026 seasea1010
++// Use of this source code is governed by a BSD-style license that can be
++// found in the LICENSE file.
++
++#include "chrome/browser/lumo_embed/lumo_embed_capture.h"
++
++#include "build/build_config.h"
++
++#if BUILDFLAG(IS_WIN)
++
++#include <windows.h>
++
++#include <algorithm>
++#include <cstring>
++#include <map>
++#include <memory>
++#include <string>
++#include <utility>
++#include <vector>
++
++#include "base/functional/bind.h"
++#include "base/logging.h"
++#include "base/memory/read_only_shared_memory_region.h"
++#include "base/timer/timer.h"
++#include "chrome/browser/lumo_embed/lumo_embed.h"
++#include "components/viz/common/surfaces/video_capture_target.h"
++#include "components/viz/host/client_frame_sink_video_capturer.h"
++#include "components/viz/host/host_frame_sink_manager.h"
++#include "media/base/video_types.h"
++#include "media/capture/mojom/video_capture_buffer.mojom.h"
++#include "media/capture/mojom/video_capture_types.mojom.h"
++#include "mojo/public/cpp/bindings/remote.h"
++#include "services/viz/privileged/mojom/compositing/frame_sink_video_capture.mojom.h"
++#include "ui/aura/env.h"
++#include "ui/aura/env_observer.h"
++#include "ui/aura/window.h"
++#include "ui/aura/window_occlusion_tracker.h"
++#include "ui/aura/window_tree_host.h"
++#include "ui/compositor/compositor.h"
++#include "ui/gfx/geometry/rect.h"
++
++namespace lumo::embed {
++
++namespace {
++
++// One captured host (the browser window itself, or one owned popup
++// host). Frames land in |pixels| (BGRA, tightly packed) and the
++// manager composites all layers on every new frame.
++class LayerCapture : public viz::mojom::FrameSinkVideoConsumer {
++ public:
++  LayerCapture(aura::WindowTreeHost* host,
++               bool is_main,
++               base::RepeatingClosure on_frame)
++      : host_(host), is_main_(is_main), on_frame_(std::move(on_frame)) {}
++
++  ~LayerCapture() override { Stop(); }
++
++  aura::WindowTreeHost* host() const { return host_; }
++  bool has_frame() const { return !pixels_.empty(); }
++  gfx::Size size() const { return size_; }
++  const std::vector<uint8_t>& pixels() const { return pixels_; }
++  uint64_t frame_count() const { return frame_count_; }
++
++  bool Start() {
++    aura::Window* root = host_->window();
++    if (!root || !root->GetFrameSinkId().is_valid()) {
++      LOG(ERROR) << "Lumo embed capture: host has no valid FrameSinkId";
++      return false;
++    }
++    ui::Compositor* compositor = host_->compositor();
++    viz::HostFrameSinkManager* manager =
++        compositor && compositor->context_factory()
++            ? compositor->context_factory()->GetHostFrameSinkManager()
++            : nullptr;
++    if (!manager) {
++      LOG(ERROR) << "Lumo embed capture: no HostFrameSinkManager";
++      return false;
++    }
++    // Same keep-alive pair as AuraWindowVideoCaptureDevice. For the
++    // browser window the session already holds these; popup hosts
++    // need their own.
++    force_visible_ =
++        std::make_unique<aura::WindowOcclusionTracker::ScopedForceVisible>(
++            root);
++    capture_lock_ = host_->CreateVideoCaptureLock();
++
++    capturer_ = manager->CreateVideoCapturer();
++    // ARGB + kDefault is the shared-memory path (read-only shmem
++    // region per frame). On Windows the bytes are BGRA; P0 logs
++    // info->pixel_format to confirm on the real machine.
++    capturer_->SetFormat(media::PIXEL_FORMAT_ARGB);
++    capturer_->SetMinCapturePeriod(base::Milliseconds(33));
++    capturer_->SetMinSizeChangePeriod(base::TimeDelta());
++    capturer_->SetAutoThrottlingEnabled(false);
++    capturer_->SetAnimationFpsLockIn(false, 0.0f);
++    capturer_->SetResolutionConstraints(
++        gfx::Size(1, 1),
++        gfx::Size(static_cast<int>(kFrameChannelMaxWidth),
++                  static_cast<int>(kFrameChannelMaxHeight)),
++        /*use_fixed_aspect_ratio=*/false);
++    // Root render pass, no sub-target: this is what puts the tab
++    // strip / toolbar (and same-host popups like the omnibox
++    // candidate list) into the picture. MakeWindowCapturable() is
++    // only for non-root subtrees and must not be used here.
++    capturer_->ChangeTarget(
++        viz::VideoCaptureTarget(root->GetFrameSinkId()));
++    capturer_->Start(this, viz::mojom::BufferFormatPreference::kDefault);
++    LOG(INFO) << "Lumo embed capture: started layer, main=" << is_main_
++              << " frame_sink=" << root->GetFrameSinkId().ToString();
++    return true;
++  }
++
++  void Stop() {
++    if (capturer_) {
++      capturer_->StopAndResetConsumer();
++      capturer_.reset();
++    }
++    capture_lock_.reset();
++    force_visible_.reset();
++  }
++
++  // viz::mojom::FrameSinkVideoConsumer:
++  void OnFrameCaptured(
++      media::mojom::VideoBufferHandlePtr data,
++      media::mojom::VideoFrameInfoPtr info,
++      const gfx::Rect& content_rect,
++      mojo::PendingRemote<viz::mojom::FrameSinkVideoConsumerFrameCallbacks>
++          callbacks) override {
++    mojo::Remote<viz::mojom::FrameSinkVideoConsumerFrameCallbacks> done;
++    done.Bind(std::move(callbacks));
++    if (data->is_read_only_shmem_region()) {
++      auto mapping = data->get_read_only_shmem_region().Map();
++      const int width = content_rect.width();
++      const int height = content_rect.height();
++      const int coded_width = info->coded_size.width();
++      // Strides are not set by the capturer impl in 156; rows are
++      // tightly packed at coded_size. Prefer the explicit stride
++      // if one ever shows up.
++      int stride = coded_width * 4;
++      if (info->strides) {
++        stride = static_cast<int>(info->strides->stride_by_plane[0]);
++      }
++      const size_t needed =
++          static_cast<size_t>(stride) * info->coded_size.height();
++      if (mapping.IsValid() && mapping.size() >= needed && width > 0 &&
++          height > 0) {
++        if (frame_count_ == 0) {
++          LOG(INFO) << "Lumo embed capture: first frame, main=" << is_main_
++                    << " coded=" << info->coded_size.ToString()
++                    << " content=" << content_rect.ToString()
++                    << " pixel_format="
++                    << static_cast<int>(info->pixel_format);
++        }
++        size_ = gfx::Size(width, height);
++        pixels_.resize(static_cast<size_t>(width) * height * 4);
++        const uint8_t* src = mapping.memory<const uint8_t>() +
++                             content_rect.y() * stride +
++                             content_rect.x() * 4;
++        for (int y = 0; y < height; ++y) {
++          memcpy(pixels_.data() + static_cast<size_t>(y) * width * 4,
++                 src + static_cast<size_t>(y) * stride,
++                 static_cast<size_t>(width) * 4);
++        }
++        ++frame_count_;
++        on_frame_.Run();
++      }
++    } else {
++      LOG(WARNING) << "Lumo embed capture: frame is not shared memory";
++    }
++    if (done) {
++      done->Done();
++    }
++  }
++
++  void OnNewCaptureVersion(
++      const media::CaptureVersion& capture_version) override {}
++  void OnFrameWithEmptyRegionCapture() override {}
++  void OnStopped() override {
++    LOG(WARNING) << "Lumo embed capture: capturer stopped, main="
++                 << is_main_;
++  }
++  void OnLog(const std::string& message) override {
++    LOG(INFO) << "Lumo embed capture: " << message;
++  }
++
++ private:
++  aura::WindowTreeHost* host_;
++  bool is_main_;
++  base::RepeatingClosure on_frame_;
++  std::unique_ptr<viz::ClientFrameSinkVideoCapturer> capturer_;
++  std::unique_ptr<aura::WindowOcclusionTracker::ScopedForceVisible>
++      force_visible_;
++  std::unique_ptr<aura::WindowTreeHost::VideoCaptureLock> capture_lock_;
++  gfx::Size size_;
++  std::vector<uint8_t> pixels_;
++  uint64_t frame_count_ = 0;
++};
++
++bool HwndOwnedBy(HWND hwnd, HWND owner) {
++  for (HWND current = hwnd; current;
++       current = GetWindow(current, GW_OWNER)) {
++    if (current == owner) {
++      return true;
++    }
++  }
++  return false;
++}
++
++}  // namespace
++
++class CaptureManager::Impl : public aura::EnvObserver {
++ public:
++  explicit Impl(EmbedSession* session) : session_(session) {}
++  ~Impl() override { Stop(); }
++
++  void Start() {
++    if (started_ || !session_->attached()) {
++      return;
++    }
++    if (!CreateSharedMemory()) {
++      return;
++    }
++    started_ = true;
++    main_layer_ = std::make_unique<LayerCapture>(
++        session_->host(), /*is_main=*/true,
++        base::BindRepeating(&Impl::CompositeAndPublish,
++                            base::Unretained(this)));
++    main_layer_->Start();
++    // Menus (and possibly bubbles) get their own HWND/host; watch
++    // for hosts owned by the browser HWND and capture those too.
++    // Same-host popups (omnibox candidates) are already inside the
++    // root capture and need no layer.
++    if (aura::Env::HasInstance()) {
++      aura::Env::GetInstance()->AddObserver(this);
++      for (aura::WindowTreeHost* host :
++           aura::Env::GetInstance()->window_tree_hosts()) {
++        MaybeAddPopupLayer(host);
++      }
++    }
++    stats_timer_.Start(FROM_HERE, base::Seconds(5),
++                       base::BindRepeating(&Impl::LogStats,
++                                           base::Unretained(this)));
++  }
++
++  void Stop() {
++    if (!started_) {
++      return;
++    }
++    started_ = false;
++    stats_timer_.Stop();
++    if (aura::Env::HasInstance()) {
++      aura::Env::GetInstance()->RemoveObserver(this);
++    }
++    popup_layers_.clear();
++    main_layer_.reset();
++    if (shm_view_) {
++      UnmapViewOfFile(shm_view_);
++      shm_view_ = nullptr;
++    }
++    if (shm_handle_) {
++      CloseHandle(shm_handle_);
++      shm_handle_ = nullptr;
++    }
++  }
++
++  std::string shm_name() const { return shm_name_; }
++  size_t shm_bytes() const { return shm_bytes_; }
++
++  std::vector<PopupLayer> popup_layers() const {
++    std::vector<PopupLayer> result;
++    for (const auto& [host, layer] : popup_layers_) {
++      result.push_back({host, LayerOffsetPx(host), layer->size()});
++    }
++    return result;
++  }
++
++  // aura::EnvObserver:
++  void OnHostInitialized(aura::WindowTreeHost* host) override {
++    MaybeAddPopupLayer(host);
++  }
++  void OnHostDestroyed(aura::WindowTreeHost* host) override {
++    if (popup_layers_.erase(host) > 0) {
++      LOG(INFO) << "Lumo embed capture: popup host gone, layers="
++                << popup_layers_.size();
++      CompositeAndPublish();
++    }
++  }
++
++ private:
++  bool CreateSharedMemory() {
++    const size_t buffer_bytes = static_cast<size_t>(kFrameChannelMaxWidth) *
++                                kFrameChannelMaxHeight * 4;
++    shm_bytes_ = sizeof(FrameChannelHeader) + buffer_bytes * 2;
++    shm_name_ = "Local\\LumoEmbed-" + PipeName() + "-frame";
++    shm_handle_ = CreateFileMappingA(
++        INVALID_HANDLE_VALUE, nullptr, PAGE_READWRITE, 0,
++        static_cast<DWORD>(shm_bytes_), shm_name_.c_str());
++    if (!shm_handle_) {
++      LOG(ERROR) << "Lumo embed capture: CreateFileMapping failed, error="
++                 << GetLastError();
++      return false;
++    }
++    shm_view_ = MapViewOfFile(shm_handle_, FILE_MAP_ALL_ACCESS, 0, 0,
++                              shm_bytes_);
++    if (!shm_view_) {
++      LOG(ERROR) << "Lumo embed capture: MapViewOfFile failed, error="
++                 << GetLastError();
++      CloseHandle(shm_handle_);
++      shm_handle_ = nullptr;
++      return false;
++    }
++    auto* header = static_cast<FrameChannelHeader*>(shm_view_);
++    memset(header, 0, sizeof(*header));
++    header->magic = kFrameChannelMagic;
++    header->version = 1;
++    header->max_width = kFrameChannelMaxWidth;
++    header->max_height = kFrameChannelMaxHeight;
++    header->stride = kFrameChannelMaxWidth * 4;
++    session_->SendLine("shm " + shm_name_ + " " +
++                       std::to_string(shm_bytes_));
++    LOG(INFO) << "Lumo embed capture: shared memory " << shm_name_ << " "
++              << shm_bytes_ << " bytes";
++    return true;
++  }
++
++  void MaybeAddPopupLayer(aura::WindowTreeHost* host) {
++    if (!started_ || host == session_->host() ||
++        popup_layers_.count(host)) {
++      return;
++    }
++    HWND hwnd = host->GetAcceleratedWidget();
++    HWND browser_hwnd = static_cast<HWND>(session_->hwnd());
++    if (!hwnd || !browser_hwnd || !HwndOwnedBy(hwnd, browser_hwnd)) {
++      return;
++    }
++    auto layer = std::make_unique<LayerCapture>(
++        host, /*is_main=*/false,
++        base::BindRepeating(&Impl::CompositeAndPublish,
++                            base::Unretained(this)));
++    if (layer->Start()) {
++      LOG(INFO) << "Lumo embed capture: popup host added, hwnd=" << hwnd;
++      popup_layers_[host] = std::move(layer);
++    }
++  }
++
++  gfx::Point LayerOffsetPx(aura::WindowTreeHost* host) const {
++    RECT browser_rect{};
++    RECT layer_rect{};
++    if (!GetWindowRect(static_cast<HWND>(session_->hwnd()),
++                       &browser_rect) ||
++        !GetWindowRect(host->GetAcceleratedWidget(), &layer_rect)) {
++      return gfx::Point();
++    }
++    return gfx::Point(layer_rect.left - browser_rect.left,
++                      layer_rect.top - browser_rect.top);
++  }
++
++  void CompositeAndPublish() {
++    if (!started_ || !main_layer_ || !main_layer_->has_frame()) {
++      return;
++    }
++    auto* header = static_cast<FrameChannelHeader*>(shm_view_);
++    const int width = std::min(main_layer_->size().width(),
++                               static_cast<int>(kFrameChannelMaxWidth));
++    const int height = std::min(main_layer_->size().height(),
++                                static_cast<int>(kFrameChannelMaxHeight));
++    const int inactive = header->active_index ^ 1;
++    uint8_t* dst = static_cast<uint8_t*>(shm_view_) +
++                   sizeof(FrameChannelHeader) +
++                   static_cast<size_t>(inactive) * kFrameChannelMaxWidth *
++                       kFrameChannelMaxHeight * 4;
++    const int dst_stride = static_cast<int>(kFrameChannelMaxWidth) * 4;
++    const std::vector<uint8_t>& main_pixels = main_layer_->pixels();
++    const int main_stride = main_layer_->size().width() * 4;
++    for (int y = 0; y < height; ++y) {
++      memcpy(dst + static_cast<size_t>(y) * dst_stride,
++             main_pixels.data() + static_cast<size_t>(y) * main_stride,
++             static_cast<size_t>(width) * 4);
++    }
++    // Alpha-blend popup layers (premultiplied BGRA) over the main
++    // frame at their window-rect offset.
++    for (const auto& [host, layer] : popup_layers_) {
++      if (!layer->has_frame()) {
++        continue;
++      }
++      const gfx::Point offset = LayerOffsetPx(host);
++      const std::vector<uint8_t>& src_pixels = layer->pixels();
++      const int src_stride = layer->size().width() * 4;
++      for (int y = 0; y < layer->size().height(); ++y) {
++        const int dy = offset.y() + y;
++        if (dy < 0 || dy >= height) {
++          continue;
++        }
++        for (int x = 0; x < layer->size().width(); ++x) {
++          const int dx = offset.x() + x;
++          if (dx < 0 || dx >= width) {
++            continue;
++          }
++          const uint8_t* src = src_pixels.data() +
++                               static_cast<size_t>(y) * src_stride + x * 4;
++          uint8_t* out = dst + static_cast<size_t>(dy) * dst_stride +
++                         dx * 4;
++          const int alpha = src[3];
++          if (alpha == 0) {
++            continue;
++          }
++          if (alpha == 255) {
++            memcpy(out, src, 4);
++            continue;
++          }
++          const int inv = 255 - alpha;
++          out[0] = src[0] + out[0] * inv / 255;
++          out[1] = src[1] + out[1] * inv / 255;
++          out[2] = src[2] + out[2] * inv / 255;
++          out[3] = alpha + out[3] * inv / 255;
++        }
++      }
++    }
++    header->width = static_cast<uint32_t>(width);
++    header->height = static_cast<uint32_t>(height);
++    header->timestamp_us =
++        static_cast<uint64_t>(GetTickCount64()) * 1000;
++    // Publish: flip the active buffer last.
++    MemoryBarrier();
++    header->active_index = static_cast<uint32_t>(inactive);
++    ++header->frame_counter;
++    session_->SendLine("frame " +
++                       std::to_string(header->frame_counter) + " " +
++                       std::to_string(width) + " " +
++                       std::to_string(height));
++  }
++
++  void LogStats() {
++    if (!main_layer_) {
++      return;
++    }
++    const uint64_t frames = main_layer_->frame_count();
++    LOG(INFO) << "Lumo embed capture: main frames=" << frames << " (+"
++              << (frames - last_stats_frames_) << " in 5s), popup layers="
++              << popup_layers_.size();
++    last_stats_frames_ = frames;
++  }
++
++  EmbedSession* session_;
++  bool started_ = false;
++  std::unique_ptr<LayerCapture> main_layer_;
++  std::map<aura::WindowTreeHost*, std::unique_ptr<LayerCapture>>
++      popup_layers_;
++  std::string shm_name_;
++  size_t shm_bytes_ = 0;
++  HANDLE shm_handle_ = nullptr;
++  void* shm_view_ = nullptr;
++  base::RepeatingTimer stats_timer_;
++  uint64_t last_stats_frames_ = 0;
++};
++
++CaptureManager::CaptureManager(EmbedSession* session)
++    : impl_(std::make_unique<Impl>(session)) {}
++CaptureManager::~CaptureManager() = default;
++
++void CaptureManager::Start() {
++  impl_->Start();
++}
++
++void CaptureManager::Stop() {
++  impl_->Stop();
++}
++
++std::string CaptureManager::shm_name() const {
++  return impl_->shm_name();
++}
++
++size_t CaptureManager::shm_bytes() const {
++  return impl_->shm_bytes();
++}
++
++std::vector<CaptureManager::PopupLayer> CaptureManager::popup_layers()
++    const {
++  return impl_->popup_layers();
++}
++
++}  // namespace lumo::embed
++
++#else  // !BUILDFLAG(IS_WIN)
++
++namespace lumo::embed {
++
++class CaptureManager::Impl {};
++
++CaptureManager::CaptureManager(EmbedSession* /*session*/)
++    : impl_(std::make_unique<Impl>()) {}
++CaptureManager::~CaptureManager() = default;
++void CaptureManager::Start() {}
++void CaptureManager::Stop() {}
++std::string CaptureManager::shm_name() const {
++  return std::string();
++}
++size_t CaptureManager::shm_bytes() const {
++  return 0;
++}
++std::vector<CaptureManager::PopupLayer> CaptureManager::popup_layers()
++    const {
++  return {};
++}
++
++}  // namespace lumo::embed
++
++#endif  // BUILDFLAG(IS_WIN)
+diff --git a/chrome/browser/lumo_embed/lumo_embed_capture.h b/chrome/browser/lumo_embed/lumo_embed_capture.h
+new file mode 100644
+--- /dev/null
++++ b/chrome/browser/lumo_embed/lumo_embed_capture.h
+@@ -0,0 +1,87 @@
++// Copyright 2026 seasea1010
++// Use of this source code is governed by a BSD-style license that can be
++// found in the LICENSE file.
++
++#ifndef CHROME_BROWSER_LUMO_EMBED_LUMO_EMBED_CAPTURE_H_
++#define CHROME_BROWSER_LUMO_EMBED_LUMO_EMBED_CAPTURE_H_
++
++#include <cstdint>
++#include <memory>
++#include <string>
++#include <vector>
++
++#include "ui/gfx/geometry/point.h"
++#include "ui/gfx/geometry/size.h"
++
++namespace aura {
++class WindowTreeHost;
++}  // namespace aura
++
++namespace lumo::embed {
++
++class EmbedSession;
++
++// Shared-memory frame channel layout, mirrored by the host (mod)
++// side. Two BGRA buffers follow the header; the writer fills the
++// inactive buffer, then flips |active_index| and bumps
++// |frame_counter|. The reader copies the active buffer and checks
++// the counter did not change mid-copy. All fields are plain
++// integers so the layout is identical across processes/languages.
++struct FrameChannelHeader {
++  uint32_t magic;          // kFrameChannelMagic
++  uint32_t version;        // 1
++  uint32_t max_width;      // Buffer capacity, physical pixels.
++  uint32_t max_height;
++  uint32_t width;          // Current frame size, physical pixels.
++  uint32_t height;
++  uint32_t stride;         // Bytes per row in each buffer.
++  uint32_t active_index;   // 0 or 1.
++  uint64_t frame_counter;  // Increments per published frame.
++  uint64_t timestamp_us;   // Capture timestamp, microseconds.
++};
++inline constexpr uint32_t kFrameChannelMagic = 0x4C554D4F;  // "LUMO"
++inline constexpr uint32_t kFrameChannelMaxWidth = 1920;
++inline constexpr uint32_t kFrameChannelMaxHeight = 1080;
++
++// Captures the embedded browser window (root render pass, so the
++// tab strip / toolbar / omnibox popup are in the picture) plus any
++// owned popup hosts (menus, bubbles that got their own HWND),
++// composites them into one BGRA frame and publishes it through the
++// shared-memory channel. UI thread only.
++class CaptureManager {
++ public:
++  explicit CaptureManager(EmbedSession* session);
++  ~CaptureManager();
++
++  CaptureManager(const CaptureManager&) = delete;
++  CaptureManager& operator=(const CaptureManager&) = delete;
++
++  // Creates the shared-memory channel and starts capturing the
++  // attached browser host. Announces "shm <name> <bytes>" to the
++  // host over the pipe. Call after EmbedSession::attached().
++  void Start();
++  void Stop();
++
++  // Shared-memory channel announcement, for hosts that connect
++  // after capture already started. Empty until Start() succeeds.
++  std::string shm_name() const;
++  size_t shm_bytes() const;
++
++  // Popup layers currently composited, for input routing (patch
++  // 0061): host plus its top-left offset from the browser window's
++  // top-left, in physical pixels, and its size.
++  struct PopupLayer {
++    aura::WindowTreeHost* host;
++    gfx::Point offset_px;
++    gfx::Size size_px;
++  };
++  std::vector<PopupLayer> popup_layers() const;
++
++ private:
++  class Impl;
++  std::unique_ptr<Impl> impl_;
++};
++
++}  // namespace lumo::embed
++
++#endif  // CHROME_BROWSER_LUMO_EMBED_LUMO_EMBED_CAPTURE_H_

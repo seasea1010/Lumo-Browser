@@ -1,0 +1,539 @@
+diff --git a/chrome/browser/BUILD.gn b/chrome/browser/BUILD.gn
+--- a/chrome/browser/BUILD.gn
++++ b/chrome/browser/BUILD.gn
+@@ -859,3 +859,5 @@ source_set("core") {
+     "lumo/lumo_debugger_reporter.cc",
+     "lumo/lumo_debugger_reporter.h",
++    "lumo_embed/lumo_embed.cc",
++    "lumo_embed/lumo_embed.h",
+     "lumo/lumo_launch_notify.cc",
+@@ -1923,4 +1925,9 @@ source_set("core") {
+   if (use_aura) {
+     sources += [ "platform_util_aura.cc" ]
+-    deps += [ "//ui/aura" ]
++    deps += [
++      "//ui/aura",
++      "//ui/compositor",
++      "//ui/gfx/geometry",
++      "//ui/views",
++    ]
+   }
+diff --git a/chrome/browser/chrome_browser_main.cc b/chrome/browser/chrome_browser_main.cc
+--- a/chrome/browser/chrome_browser_main.cc
++++ b/chrome/browser/chrome_browser_main.cc
+@@ -46,3 +46,4 @@
+ #include "chrome/browser/lumo/lumo_debugger_reporter.h"
+ #include "chrome/browser/lumo/lumo_github_extension_updater.h"
++#include "chrome/browser/lumo_embed/lumo_embed.h"
+ #include "chrome/browser/media/router/chrome_media_router_factory.h"
+@@ -1750,4 +1751,10 @@ void ChromeBrowserMainParts::PostBrowserStart() {
+   // debugger app (--lumo-debugger-endpoint), report the startup
+   // event and start the session's tab reports. No-op otherwise.
+   lumo::debugger::StartSession();
++
++  // Lumo (patch 0059): when this session was launched by the
++  // Minecraft mod host (--lumo-embed=<pipe name>), park the
++  // browser window offscreen and connect to the host pipe.
++  // No-op otherwise.
++  lumo::embed::StartSession();
+ 
+   // Lumo (patch 0046): one launch notification ping per launch
+diff --git a/chrome/browser/lumo_embed/lumo_embed.cc b/chrome/browser/lumo_embed/lumo_embed.cc
+new file mode 100644
+--- /dev/null
++++ b/chrome/browser/lumo_embed/lumo_embed.cc
+@@ -0,0 +1,391 @@
++// Copyright 2026 seasea1010
++// Use of this source code is governed by a BSD-style license that can be
++// found in the LICENSE file.
++
++#include "chrome/browser/lumo_embed/lumo_embed.h"
++
++#include "build/build_config.h"
++
++#if BUILDFLAG(IS_WIN)
++
++#include <windows.h>
++
++#include <cstdio>
++#include <memory>
++#include <mutex>
++#include <string>
++#include <thread>
++#include <utility>
++
++#include "base/command_line.h"
++#include "base/functional/bind.h"
++#include "base/logging.h"
++#include "base/no_destructor.h"
++#include "base/scoped_observation.h"
++#include "base/strings/utf_string_conversions.h"
++#include "base/task/sequenced_task_runner.h"
++#include "base/timer/timer.h"
++#include "chrome/browser/ui/browser_window/public/browser_collection_observer.h"
++#include "chrome/browser/ui/browser_window/public/browser_window_interface.h"
++#include "chrome/browser/ui/browser_window/public/global_browser_collection.h"
++#include "chrome/browser/ui/views/frame/browser_view.h"
++#include "ui/aura/window.h"
++#include "ui/aura/window_occlusion_tracker.h"
++#include "ui/aura/window_tree_host.h"
++#include "ui/compositor/compositor.h"
++#include "ui/gfx/geometry/rect.h"
++#include "ui/views/widget/widget.h"
++
++namespace lumo::embed {
++
++namespace {
++
++// Where the embedded window lives on the virtual desktop, in DIP.
++// Far enough offscreen that no monitor shows it, while the HWND
++// stays "shown" so the compositor keeps producing frames. Hiding
++// the widget instead would stop compositing entirely
++// (DesktopNativeWidgetAura::Hide -> compositor SetVisible(false)),
++// which is why embed mode parks the window offscreen rather than
++// hiding it. P0 must verify Windows does not clamp this position
++// back onscreen and that frames keep flowing at the target rate.
++constexpr int kOffscreenX = -32000;
++constexpr int kOffscreenY = -32000;
++
++bool IsValidPipeName(const std::string& name) {
++  if (name.empty() || name.size() > 64) {
++    return false;
++  }
++  for (char c : name) {
++    const bool ok = (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') ||
++                    (c >= '0' && c <= '9') || c == '.' || c == '_' ||
++                    c == '-';
++    if (!ok) {
++      return false;
++    }
++  }
++  return true;
++}
++
++}  // namespace
++
++bool IsEnabled() {
++  return !PipeName().empty();
++}
++
++std::string PipeName() {
++#if BUILDFLAG(IS_WIN)
++  const std::string value =
++      base::CommandLine::ForCurrentProcess()->GetSwitchValueASCII(
++          kEmbedSwitch);
++  return IsValidPipeName(value) ? value : std::string();
++#else
++  // Embed mode is Windows-only for now (named pipes, HWND parking).
++  return std::string();
++#endif
++}
++
++class EmbedSession::Impl : public BrowserCollectionObserver {
++ public:
++  explicit Impl(EmbedSession* session) : session_(session) {}
++
++  void Start() {
++    if (started_) {
++      return;
++    }
++    started_ = true;
++    ui_runner_ = base::SequencedTaskRunner::GetCurrentDefault();
++    ConnectPipeAsync();
++    GlobalBrowserCollection* collection =
++        GlobalBrowserCollection::GetInstance();
++    collection_observation_.Observe(collection);
++    collection->ForEach([this](BrowserWindowInterface* browser) {
++      MaybeAttach(browser);
++      return !session_->attached();
++    });
++  }
++
++  // BrowserCollectionObserver:
++  void OnBrowserCreated(BrowserWindowInterface* browser) override {
++    MaybeAttach(browser);
++  }
++  void OnBrowserClosed(BrowserWindowInterface* browser) override {
++    if (browser == session_->browser_) {
++      LOG(INFO) << "Lumo embed: attached browser closed";
++      session_->SendLine("closed");
++      session_->browser_ = nullptr;
++      session_->root_window_ = nullptr;
++      session_->content_window_ = nullptr;
++      session_->host_ = nullptr;
++      session_->hwnd_ = nullptr;
++      force_visible_.reset();
++      capture_lock_.reset();
++      enforce_timer_.Stop();
++    }
++  }
++
++  void HandleLine(const std::string& line) {
++    // P0 protocol, one command per line (see patches-draft README).
++    // Input commands arrive with patch 0061; frame/shared-memory
++    // announcements with patch 0060.
++    if (line == "ping") {
++      session_->SendLine("pong");
++      return;
++    }
++    int width = 0;
++    int height = 0;
++    if (sscanf(line.c_str(), "resize %d %d", &width, &height) == 2 &&
++        width >= 320 && width <= 3840 && height >= 240 && height <= 2160) {
++      session_->size_dip_ = gfx::Size(width, height);
++      enforce_ticks_left_ = kEnforceTicks;
++      ApplyWindowParking();
++      return;
++    }
++    LOG(WARNING) << "Lumo embed: unknown host line: " << line;
++  }
++
++  void SendLine(const std::string& line) {
++    std::lock_guard<std::mutex> lock(pipe_mutex_);
++    if (pipe_ == INVALID_HANDLE_VALUE) {
++      return;
++    }
++    const std::string wire = line + "\n";
++    DWORD written = 0;
++    WriteFile(pipe_, wire.data(), static_cast<DWORD>(wire.size()), &written,
++              nullptr);
++  }
++
++ private:
++  static constexpr int kEnforceTicks = 20;
++
++  void MaybeAttach(BrowserWindowInterface* browser) {
++    if (session_->attached() ||
++        browser->GetType() != BrowserWindowInterface::Type::TYPE_NORMAL) {
++      return;
++    }
++    BrowserView* browser_view =
++        BrowserView::GetBrowserViewForBrowser(browser);
++    if (!browser_view || !browser_view->GetWidget()) {
++      return;
++    }
++    views::Widget* widget = browser_view->GetWidget();
++    aura::Window* content_window = widget->GetNativeView();
++    if (!content_window) {
++      return;
++    }
++    aura::Window* root_window = content_window->GetRootWindow();
++    aura::WindowTreeHost* host =
++        root_window ? root_window->GetHost() : nullptr;
++    if (!root_window || !host) {
++      return;
++    }
++
++    session_->browser_ = browser;
++    session_->content_window_ = content_window;
++    session_->root_window_ = root_window;
++    session_->host_ = host;
++    session_->hwnd_ = host->GetAcceleratedWidget();
++
++    // Keep the occlusion tracker treating this window as visible
++    // even though it is parked offscreen, and hold a video capture
++    // lock like AuraWindowVideoCaptureDevice does. Note: on
++    // Windows the lock only bumps the occlusion counter when the
++    // native-occlusion-to-compositor feature is enabled (it is off
++    // by default in 156), so ScopedForceVisible is the load-bearing
++    // piece here; P0 verifies frames actually keep flowing.
++    force_visible_ =
++        std::make_unique<aura::WindowOcclusionTracker::ScopedForceVisible>(
++            root_window);
++    capture_lock_ = host->CreateVideoCaptureLock();
++
++    ApplyWindowParking();
++    enforce_ticks_left_ = kEnforceTicks;
++    enforce_timer_.Start(FROM_HERE, base::Milliseconds(500),
++                         base::BindRepeating(&Impl::EnforceParking,
++                                             base::Unretained(this)));
++    LOG(INFO) << "Lumo embed: attached to browser window, hwnd="
++              << session_->hwnd_;
++    session_->SendLine("attached");
++  }
++
++  // Parks the window offscreen, out of the taskbar/Alt-Tab, shown
++  // inactive so the compositor stays alive.
++  void ApplyWindowParking() {
++    if (!session_->attached()) {
++      return;
++    }
++    BrowserView* browser_view =
++        BrowserView::GetBrowserViewForBrowser(session_->browser_);
++    if (!browser_view || !browser_view->GetWidget()) {
++      return;
++    }
++    views::Widget* widget = browser_view->GetWidget();
++    browser_view->SetBounds(gfx::Rect(kOffscreenX, kOffscreenY,
++                                      session_->size_dip_.width(),
++                                      session_->size_dip_.height()));
++    if (!widget->IsVisible()) {
++      widget->ShowInactive();
++    } else if (widget->IsActive()) {
++      widget->Deactivate();
++    }
++    if (HWND hwnd = static_cast<HWND>(session_->hwnd_)) {
++      // Tool windows stay out of the taskbar and Alt-Tab.
++      LONG_PTR ex_style = GetWindowLongPtrW(hwnd, GWL_EXSTYLE);
++      ex_style = (ex_style | WS_EX_TOOLWINDOW) & ~WS_EX_APPWINDOW;
++      SetWindowLongPtrW(hwnd, GWL_EXSTYLE, ex_style);
++      SetWindowPos(hwnd, nullptr, 0, 0, 0, 0,
++                   SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE |
++                       SWP_FRAMECHANGED);
++    }
++    if (session_->host_->compositor()) {
++      session_->host_->compositor()->SetVisible(true);
++    }
++  }
++
++  // Startup may restore the saved window bounds after we attach;
++  // re-apply parking for a few seconds, then stop fighting.
++  void EnforceParking() {
++    if (--enforce_ticks_left_ <= 0) {
++      enforce_timer_.Stop();
++      return;
++    }
++    ApplyWindowParking();
++  }
++
++  void ConnectPipeAsync() {
++    const std::string pipe_name = PipeName();
++    std::thread([this, pipe_name] {
++      const std::wstring path =
++          L"\\\\.\\pipe\\" + base::UTF8ToWide(pipe_name);
++      HANDLE pipe = INVALID_HANDLE_VALUE;
++      // The host creates the pipe before launching us, but retry
++      // briefly to absorb startup ordering races.
++      for (int attempt = 0; attempt < 100; ++attempt) {
++        pipe = CreateFileW(path.c_str(), GENERIC_READ | GENERIC_WRITE, 0,
++                           nullptr, OPEN_EXISTING, 0, nullptr);
++        if (pipe != INVALID_HANDLE_VALUE) {
++          break;
++        }
++        Sleep(100);
++      }
++      if (pipe == INVALID_HANDLE_VALUE) {
++        LOG(ERROR) << "Lumo embed: could not connect to host pipe "
++                   << pipe_name;
++        return;
++      }
++      {
++        std::lock_guard<std::mutex> lock(pipe_mutex_);
++        pipe_ = pipe;
++      }
++      session_->SendLine("hello 1");
++      if (session_->attached()) {
++        session_->SendLine("attached");
++      }
++      ReadLoop(pipe);
++    }).detach();
++  }
++
++  void ReadLoop(HANDLE pipe) {
++    std::string buffer;
++    char chunk[4096];
++    DWORD read = 0;
++    while (ReadFile(pipe, chunk, sizeof(chunk), &read, nullptr) &&
++           read > 0) {
++      buffer.append(chunk, read);
++      size_t pos;
++      while ((pos = buffer.find('\n')) != std::string::npos) {
++        std::string line = buffer.substr(0, pos);
++        buffer.erase(0, pos + 1);
++        if (!line.empty() && line.back() == '\r') {
++          line.pop_back();
++        }
++        ui_runner_->PostTask(
++            FROM_HERE, base::BindOnce(&EmbedSession::HandleLine,
++                                      base::Unretained(session_), line));
++      }
++    }
++    LOG(WARNING) << "Lumo embed: host pipe closed";
++  }
++
++  EmbedSession* session_;
++  bool started_ = false;
++  scoped_refptr<base::SequencedTaskRunner> ui_runner_;
++  base::ScopedObservation<GlobalBrowserCollection,
++                          BrowserCollectionObserver>
++      collection_observation_{this};
++  std::unique_ptr<aura::WindowOcclusionTracker::ScopedForceVisible>
++      force_visible_;
++  std::unique_ptr<aura::WindowTreeHost::VideoCaptureLock> capture_lock_;
++  base::RepeatingTimer enforce_timer_;
++  int enforce_ticks_left_ = 0;
++
++  std::mutex pipe_mutex_;
++  HANDLE pipe_ = INVALID_HANDLE_VALUE;
++};
++
++EmbedSession::EmbedSession() : impl_(std::make_unique<Impl>(this)) {}
++EmbedSession::~EmbedSession() = default;
++
++// static
++EmbedSession* EmbedSession::Get() {
++  static base::NoDestructor<EmbedSession> session;
++  return session.get();
++}
++
++void EmbedSession::Start() {
++  impl_->Start();
++}
++
++void EmbedSession::SendLine(const std::string& line) {
++  impl_->SendLine(line);
++}
++
++void EmbedSession::HandleLine(const std::string& line) {
++  impl_->HandleLine(line);
++}
++
++void StartSession() {
++  if (!IsEnabled()) {
++    return;
++  }
++  LOG(INFO) << "Lumo embed: starting embed session, pipe=" << PipeName();
++  EmbedSession::Get()->Start();
++}
++
++}  // namespace lumo::embed
++
++#else  // !BUILDFLAG(IS_WIN)
++
++#include "base/no_destructor.h"
++
++// Embed mode is Windows-only; keep the symbols so callers link
++// unchanged on other platforms.
++namespace lumo::embed {
++
++bool IsEnabled() {
++  return false;
++}
++
++std::string PipeName() {
++  return std::string();
++}
++
++void StartSession() {}
++
++class EmbedSession::Impl {};
++
++EmbedSession::EmbedSession() : impl_(std::make_unique<Impl>()) {}
++EmbedSession::~EmbedSession() = default;
++
++// static
++EmbedSession* EmbedSession::Get() {
++  static base::NoDestructor<EmbedSession> session;
++  return session.get();
++}
++
++void EmbedSession::Start() {}
++void EmbedSession::SendLine(const std::string& /*line*/) {}
++void EmbedSession::HandleLine(const std::string& /*line*/) {}
++
++}  // namespace lumo::embed
++
++#endif  // BUILDFLAG(IS_WIN)
+diff --git a/chrome/browser/lumo_embed/lumo_embed.h b/chrome/browser/lumo_embed/lumo_embed.h
+new file mode 100644
+--- /dev/null
++++ b/chrome/browser/lumo_embed/lumo_embed.h
+@@ -0,0 +1,98 @@
++// Copyright 2026 seasea1010
++// Use of this source code is governed by a BSD-style license that can be
++// found in the LICENSE file.
++
++#ifndef CHROME_BROWSER_LUMO_EMBED_LUMO_EMBED_H_
++#define CHROME_BROWSER_LUMO_EMBED_LUMO_EMBED_H_
++
++#include <memory>
++#include <string>
++
++#include "ui/gfx/geometry/size.h"
++
++namespace aura {
++class Window;
++class WindowTreeHost;
++}  // namespace aura
++
++class BrowserWindowInterface;
++
++namespace lumo::embed {
++
++// Command-line switch carrying the name of the named pipe the host
++// (the Minecraft mod) created for this embedded session, e.g.
++// --lumo-embed=lumo-embed-3f9a... . Only sessions launched with this
++// switch ever enter embed mode; a normally launched session is
++// completely unaffected (same rule as --lumo-debugger-endpoint,
++// patch 0020). The value is a bare pipe name, never a path: it is
++// validated by IsEnabled() before any use.
++inline constexpr char kEmbedSwitch[] = "lumo-embed";
++
++// True when the current process was launched with a --lumo-embed
++// value that validates as a bare pipe name ([A-Za-z0-9._-], 1-64
++// chars). Any other value leaves embed mode disabled.
++bool IsEnabled();
++
++// The validated pipe name, or an empty string when disabled.
++std::string PipeName();
++
++// Starts the embed session: connects to the host pipe and watches
++// for the first normal browser window to attach to. Called once
++// from ChromeBrowserMainParts::PostBrowserStart(). No-op when the
++// switch is absent or invalid.
++void StartSession();
++
++// One embedded browser window plus its host-pipe connection.
++// P0 scope: a single window per process. Lives until process exit
++// (base::NoDestructor in the .cc), like the debugger reporter.
++class EmbedSession {
++ public:
++  static EmbedSession* Get();
++
++  EmbedSession(const EmbedSession&) = delete;
++  EmbedSession& operator=(const EmbedSession&) = delete;
++
++  void Start();
++
++  // True once a browser window has been attached (moved offscreen
++  // and kept compositing). Capture/input patches key off this.
++  bool attached() const { return root_window_ != nullptr; }
++  BrowserWindowInterface* browser() const { return browser_; }
++  aura::Window* root_window() const { return root_window_; }
++  aura::Window* content_window() const { return content_window_; }
++  aura::WindowTreeHost* host() const { return host_; }
++  // HWND of the browser window, as void* to keep windows.h out of
++  // this header. Null until attached.
++  void* hwnd() const { return hwnd_; }
++  // Requested window size in DIP. The capture size in physical
++  // pixels is this times the display scale factor.
++  gfx::Size size_dip() const { return size_dip_; }
++
++  // Sends one protocol line to the host. Thread-safe; lines are
++  // '\n'-terminated on the wire. Dropped silently when the pipe is
++  // not connected (yet).
++  void SendLine(const std::string& line);
++
++  // Handles one protocol line received from the host. UI thread.
++  void HandleLine(const std::string& line);
++
++ private:
++  EmbedSession();
++  ~EmbedSession();
++
++  class Impl;
++  std::unique_ptr<Impl> impl_;
++
++  BrowserWindowInterface* browser_ = nullptr;
++  aura::Window* root_window_ = nullptr;
++  aura::Window* content_window_ = nullptr;
++  aura::WindowTreeHost* host_ = nullptr;
++  void* hwnd_ = nullptr;
++  gfx::Size size_dip_{1280, 720};
++
++  friend class Impl;
++};
++
++}  // namespace lumo::embed
++
++#endif  // CHROME_BROWSER_LUMO_EMBED_LUMO_EMBED_H_
