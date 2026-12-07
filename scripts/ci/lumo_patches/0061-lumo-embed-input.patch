@@ -7,15 +7,17 @@ diff --git a/chrome/browser/BUILD.gn b/chrome/browser/BUILD.gn
 +    "lumo_embed/lumo_embed_input.cc",
 +    "lumo_embed/lumo_embed_input.h",
      "lumo/lumo_launch_notify.cc",
-@@ -1927,5 +1929,8 @@ source_set("core") {
+@@ -1925,5 +1927,10 @@ source_set("core") {
      deps += [
        "//ui/aura",
++      "//chrome/browser/ui/browser_window:browser_window",
 +      "//content/public/browser",
 +      "//ui/events",
++      "//ui/events:dom_keycode_converter",
 +      "//url",
        "//components/viz/common",
        "//components/viz/host",
-       "//media",
+       "//media/capture/mojom:video_capture_buffer",
 diff --git a/chrome/browser/lumo_embed/lumo_embed.cc b/chrome/browser/lumo_embed/lumo_embed.cc
 --- a/chrome/browser/lumo_embed/lumo_embed.cc
 +++ b/chrome/browser/lumo_embed/lumo_embed.cc
@@ -44,7 +46,7 @@ diff --git a/chrome/browser/lumo_embed/lumo_embed_input.cc b/chrome/browser/lumo
 new file mode 100644
 --- /dev/null
 +++ b/chrome/browser/lumo_embed/lumo_embed_input.cc
-@@ -0,0 +1,197 @@
+@@ -0,0 +1,200 @@
 +// Copyright 2026 seasea1010
 +// Use of this source code is governed by a BSD-style license that can be
 +// found in the LICENSE file.
@@ -57,6 +59,7 @@ new file mode 100644
 +
 +#include <cstdio>
 +#include <string>
++#include <tuple>
 +
 +#include "base/logging.h"
 +#include "base/time/time.h"
@@ -131,7 +134,7 @@ new file mode 100644
 +  }
 +  ui::MouseEvent event(type, local, local, base::TimeTicks::Now(), flags,
 +                       changed_button_flags);
-+  host->GetEventSink()->OnEventFromSource(&event);
++  std::ignore = host->GetEventSink()->OnEventFromSource(&event);
 +}
 +
 +}  // namespace
@@ -145,7 +148,7 @@ new file mode 100644
 +  int flags = 0;
 +  int button = 0;
 +
-+  if (sscanf(line.c_str(), "move %d %d %d", &x, &y, &flags) == 3) {
++  if (sscanf_s(line.c_str(), "move %d %d %d", &x, &y, &flags) == 3) {
 +    const bool dragging = flags & (ui::EF_LEFT_MOUSE_BUTTON |
 +                                   ui::EF_MIDDLE_MOUSE_BUTTON |
 +                                   ui::EF_RIGHT_MOUSE_BUTTON);
@@ -155,13 +158,13 @@ new file mode 100644
 +                  x, y, flags, 0);
 +    return true;
 +  }
-+  if (sscanf(line.c_str(), "down %d %d %d %d", &button, &x, &y, &flags) ==
++  if (sscanf_s(line.c_str(), "down %d %d %d %d", &button, &x, &y, &flags) ==
 +      4) {
 +    DispatchMouse(session, ui::EventType::kMousePressed, x, y,
 +                  flags | ButtonFlag(button), ButtonFlag(button));
 +    return true;
 +  }
-+  if (sscanf(line.c_str(), "up %d %d %d %d", &button, &x, &y, &flags) ==
++  if (sscanf_s(line.c_str(), "up %d %d %d %d", &button, &x, &y, &flags) ==
 +      4) {
 +    DispatchMouse(session, ui::EventType::kMouseReleased, x, y,
 +                  flags & ~ButtonFlag(button), ButtonFlag(button));
@@ -169,7 +172,7 @@ new file mode 100644
 +  }
 +  int wheel_x = 0;
 +  int wheel_y = 0;
-+  if (sscanf(line.c_str(), "wheel %d %d %d %d %d", &wheel_x, &wheel_y, &x,
++  if (sscanf_s(line.c_str(), "wheel %d %d %d %d %d", &wheel_x, &wheel_y, &x,
 +             &y, &flags) == 5) {
 +    gfx::PointF local;
 +    aura::WindowTreeHost* host = RoutePoint(session, x, y, &local);
@@ -179,13 +182,13 @@ new file mode 100644
 +      // wheel units to this before sending.
 +      ui::MouseWheelEvent event(gfx::Vector2d(wheel_x, wheel_y), local,
 +                                local, base::TimeTicks::Now(), flags, 0);
-+      host->GetEventSink()->OnEventFromSource(&event);
++      std::ignore = host->GetEventSink()->OnEventFromSource(&event);
 +    }
 +    return true;
 +  }
 +  int vkey = 0;
 +  int down = 0;
-+  if (sscanf(line.c_str(), "key %d %d %d", &vkey, &flags, &down) == 3) {
++  if (sscanf_s(line.c_str(), "key %d %d %d", &vkey, &flags, &down) == 3) {
 +    // EF_IS_SYNTHESIZED keeps the event out of the IME (the real
 +    // IME belongs to the host process; composition text arrives
 +    // as "char" lines, and full IME composition is a later patch).
@@ -197,17 +200,19 @@ new file mode 100644
 +        down ? ui::EventType::kKeyPressed : ui::EventType::kKeyReleased,
 +        static_cast<ui::KeyboardCode>(vkey),
 +        flags | ui::EF_IS_SYNTHESIZED, base::TimeTicks::Now());
-+    session->host()->GetEventSink()->OnEventFromSource(&event);
++    std::ignore =
++        session->host()->GetEventSink()->OnEventFromSource(&event);
 +    return true;
 +  }
 +  int codepoint = 0;
-+  if (sscanf(line.c_str(), "char %d %d", &codepoint, &flags) == 2 &&
++  if (sscanf_s(line.c_str(), "char %d %d", &codepoint, &flags) == 2 &&
 +      codepoint > 0 && codepoint <= 0xFFFF) {
 +    ui::KeyEvent event = ui::KeyEvent::FromCharacter(
 +        static_cast<char16_t>(codepoint), ui::VKEY_UNKNOWN,
 +        ui::DomCode::NONE, flags | ui::EF_IS_SYNTHESIZED,
 +        base::TimeTicks::Now());
-+    session->host()->GetEventSink()->OnEventFromSource(&event);
++    std::ignore =
++        session->host()->GetEventSink()->OnEventFromSource(&event);
 +    return true;
 +  }
 +  if (line.rfind("navigate ", 0) == 0) {

@@ -7,15 +7,13 @@ diff --git a/chrome/browser/BUILD.gn b/chrome/browser/BUILD.gn
 +    "lumo_embed/lumo_embed_capture.cc",
 +    "lumo_embed/lumo_embed_capture.h",
      "lumo/lumo_launch_notify.cc",
-@@ -1925,5 +1927,12 @@ source_set("core") {
+@@ -1925,5 +1927,10 @@ source_set("core") {
      deps += [
        "//ui/aura",
 +      "//components/viz/common",
 +      "//components/viz/host",
-+      "//media",
 +      "//media/capture/mojom:video_capture_buffer",
 +      "//media/capture/mojom:video_capture_types",
-+      "//mojo/public/cpp/bindings",
 +      "//services/viz/privileged/mojom/compositing:compositing",
        "//ui/compositor",
        "//ui/gfx/geometry",
@@ -67,6 +65,16 @@ diff --git a/chrome/browser/lumo_embed/lumo_embed.cc b/chrome/browser/lumo_embed
        }
        ReadLoop(pipe);
      }).detach();
+@@ -359,5 +375,9 @@
+ #else  // !BUILDFLAG(IS_WIN)
+ 
+ #include "base/no_destructor.h"
++
++// Complete type for std::unique_ptr<CaptureManager> in
++// EmbedSession (its destructor is defaulted in this branch).
++#include "chrome/browser/lumo_embed/lumo_embed_capture.h"
+ 
+ // Embed mode is Windows-only; keep the symbols so callers link
 diff --git a/chrome/browser/lumo_embed/lumo_embed.h b/chrome/browser/lumo_embed/lumo_embed.h
 --- a/chrome/browser/lumo_embed/lumo_embed.h
 +++ b/chrome/browser/lumo_embed/lumo_embed.h
@@ -102,7 +110,7 @@ diff --git a/chrome/browser/lumo_embed/lumo_embed_capture.cc b/chrome/browser/lu
 new file mode 100644
 --- /dev/null
 +++ b/chrome/browser/lumo_embed/lumo_embed_capture.cc
-@@ -0,0 +1,509 @@
+@@ -0,0 +1,592 @@
 +// Copyright 2026 seasea1010
 +// Use of this source code is governed by a BSD-style license that can be
 +// found in the LICENSE file.
@@ -124,16 +132,22 @@ new file mode 100644
 +#include <vector>
 +
 +#include "base/functional/bind.h"
++#include "base/functional/callback.h"
++#include "base/location.h"
 +#include "base/logging.h"
 +#include "base/memory/read_only_shared_memory_region.h"
++#include "base/memory/shared_memory_mapping.h"
++#include "base/time/time.h"
 +#include "base/timer/timer.h"
 +#include "chrome/browser/lumo_embed/lumo_embed.h"
++#include "components/viz/common/surfaces/frame_sink_id.h"
 +#include "components/viz/common/surfaces/video_capture_target.h"
 +#include "components/viz/host/client_frame_sink_video_capturer.h"
 +#include "components/viz/host/host_frame_sink_manager.h"
 +#include "media/base/video_types.h"
 +#include "media/capture/mojom/video_capture_buffer.mojom.h"
 +#include "media/capture/mojom/video_capture_types.mojom.h"
++#include "mojo/public/cpp/bindings/pending_remote.h"
 +#include "mojo/public/cpp/bindings/remote.h"
 +#include "services/viz/privileged/mojom/compositing/frame_sink_video_capture.mojom.h"
 +#include "ui/aura/env.h"
@@ -210,6 +224,9 @@ new file mode 100644
 +    capturer_->ChangeTarget(
 +        viz::VideoCaptureTarget(root->GetFrameSinkId()));
 +    capturer_->Start(this, viz::mojom::BufferFormatPreference::kDefault);
++    // A static offscreen window may produce no damage; ask for one
++    // frame explicitly so the first picture arrives promptly.
++    capturer_->RequestRefreshFrame();
 +    LOG(INFO) << "Lumo embed capture: started layer, main=" << is_main_
 +              << " frame_sink=" << root->GetFrameSinkId().ToString();
 +    return true;
@@ -232,7 +249,9 @@ new file mode 100644
 +      mojo::PendingRemote<viz::mojom::FrameSinkVideoConsumerFrameCallbacks>
 +          callbacks) override {
 +    mojo::Remote<viz::mojom::FrameSinkVideoConsumerFrameCallbacks> done;
-+    done.Bind(std::move(callbacks));
++    if (callbacks) {
++      done.Bind(std::move(callbacks));
++    }
 +    if (data->is_read_only_shmem_region()) {
 +      auto mapping = data->get_read_only_shmem_region().Map();
 +      const int width = content_rect.width();
@@ -247,8 +266,22 @@ new file mode 100644
 +      }
 +      const size_t needed =
 +          static_cast<size_t>(stride) * info->coded_size.height();
-+      if (mapping.IsValid() && mapping.size() >= needed && width > 0 &&
-+          height > 0) {
++      const bool valid =
++          info->pixel_format == media::PIXEL_FORMAT_ARGB && width > 0 &&
++          height > 0 && content_rect.x() >= 0 && content_rect.y() >= 0 &&
++          content_rect.right() <= info->coded_size.width() &&
++          content_rect.bottom() <= info->coded_size.height() &&
++          stride >= content_rect.right() * 4;
++      if (!valid) {
++        if (dropped_frames_++ < 5) {
++          LOG(WARNING) << "Lumo embed capture: dropping frame, main="
++                       << is_main_ << " coded="
++                       << info->coded_size.ToString() << " content="
++                       << content_rect.ToString() << " stride=" << stride
++                       << " pixel_format="
++                       << static_cast<int>(info->pixel_format);
++        }
++      } else if (mapping.IsValid() && mapping.size() >= needed) {
 +        if (frame_count_ == 0) {
 +          LOG(INFO) << "Lumo embed capture: first frame, main=" << is_main_
 +                    << " coded=" << info->coded_size.ToString()
@@ -258,8 +291,7 @@ new file mode 100644
 +        }
 +        size_ = gfx::Size(width, height);
 +        pixels_.resize(static_cast<size_t>(width) * height * 4);
-+        const uint8_t* src =
-+            static_cast<const uint8_t*>(mapping.memory()) +
++        const uint8_t* src = mapping.data() +
 +                             content_rect.y() * stride +
 +                             content_rect.x() * 4;
 +        for (int y = 0; y < height; ++y) {
@@ -300,6 +332,7 @@ new file mode 100644
 +  gfx::Size size_;
 +  std::vector<uint8_t> pixels_;
 +  uint64_t frame_count_ = 0;
++  uint64_t dropped_frames_ = 0;
 +};
 +
 +bool HwndOwnedBy(HWND hwnd, HWND owner) {
@@ -320,7 +353,7 @@ new file mode 100644
 +  ~Impl() override { Stop(); }
 +
 +  void Start() {
-+    if (started_ || !session_->attached()) {
++    if (started_ || !session_->attached() || !session_->host()) {
 +      return;
 +    }
 +    if (!CreateSharedMemory()) {
@@ -331,7 +364,10 @@ new file mode 100644
 +        session_->host(), /*is_main=*/true,
 +        base::BindRepeating(&Impl::CompositeAndPublish,
 +                            base::Unretained(this)));
-+    main_layer_->Start();
++    if (!main_layer_->Start()) {
++      LOG(ERROR) << "Lumo embed capture: main layer failed to start";
++    }
++    last_stats_frames_ = 0;
 +    // Menus (and possibly bubbles) get their own HWND/host; watch
 +    // for hosts owned by the browser HWND and capture those too.
 +    // Same-host popups (omnibox candidates) are already inside the
@@ -367,15 +403,27 @@ new file mode 100644
 +      CloseHandle(shm_handle_);
 +      shm_handle_ = nullptr;
 +    }
++    shm_name_.clear();
++    shm_bytes_ = 0;
 +  }
 +
 +  std::string shm_name() const { return shm_name_; }
 +  size_t shm_bytes() const { return shm_bytes_; }
 +
 +  std::vector<PopupLayer> popup_layers() const {
++    double scale_x = 1.0;
++    double scale_y = 1.0;
++    FrameScale(&scale_x, &scale_y);
 +    std::vector<PopupLayer> result;
 +    for (const auto& [host, layer] : popup_layers_) {
-+      result.push_back({host, LayerOffsetPx(host), layer->size()});
++      const gfx::Point offset = LayerOffsetPx(host);
++      result.push_back(
++          {host,
++           gfx::Point(static_cast<int>(offset.x() * scale_x + 0.5),
++                      static_cast<int>(offset.y() * scale_y + 0.5)),
++           gfx::Size(
++               static_cast<int>(layer->size().width() * scale_x + 0.5),
++               static_cast<int>(layer->size().height() * scale_y + 0.5))});
 +    }
 +    return result;
 +  }
@@ -404,6 +452,8 @@ new file mode 100644
 +    if (!shm_handle_) {
 +      LOG(ERROR) << "Lumo embed capture: CreateFileMapping failed, error="
 +                 << GetLastError();
++      shm_name_.clear();
++      shm_bytes_ = 0;
 +      return false;
 +    }
 +    shm_view_ = MapViewOfFile(shm_handle_, FILE_MAP_ALL_ACCESS, 0, 0,
@@ -413,6 +463,8 @@ new file mode 100644
 +                 << GetLastError();
 +      CloseHandle(shm_handle_);
 +      shm_handle_ = nullptr;
++      shm_name_.clear();
++      shm_bytes_ = 0;
 +      return false;
 +    }
 +    auto* header = static_cast<FrameChannelHeader*>(shm_view_);
@@ -461,6 +513,29 @@ new file mode 100644
 +                      layer_rect.top - browser_rect.top);
 +  }
 +
++  // Main-frame pixels per physical window pixel (at most 1). The
++  // capturer downscales windows larger than the frame channel, so
++  // popup offsets and sizes must follow the same scale.
++  void FrameScale(double* scale_x, double* scale_y) const {
++    *scale_x = 1.0;
++    *scale_y = 1.0;
++    RECT rect{};
++    if (!main_layer_ || !main_layer_->has_frame() ||
++        !GetWindowRect(static_cast<HWND>(session_->hwnd()), &rect)) {
++      return;
++    }
++    const int win_w = static_cast<int>(rect.right - rect.left);
++    const int win_h = static_cast<int>(rect.bottom - rect.top);
++    if (win_w > 0) {
++      *scale_x = std::min(
++          1.0, static_cast<double>(main_layer_->size().width()) / win_w);
++    }
++    if (win_h > 0) {
++      *scale_y = std::min(
++          1.0, static_cast<double>(main_layer_->size().height()) / win_h);
++    }
++  }
++
 +  void CompositeAndPublish() {
 +    if (!started_ || !main_layer_ || !main_layer_->has_frame()) {
 +      return;
@@ -470,7 +545,7 @@ new file mode 100644
 +                               static_cast<int>(kFrameChannelMaxWidth));
 +    const int height = std::min(main_layer_->size().height(),
 +                                static_cast<int>(kFrameChannelMaxHeight));
-+    const int inactive = header->active_index ^ 1;
++    const int inactive = static_cast<int>(header->active_index & 1) ^ 1;
 +    uint8_t* dst = static_cast<uint8_t*>(shm_view_) +
 +                   sizeof(FrameChannelHeader) +
 +                   static_cast<size_t>(inactive) * kFrameChannelMaxWidth *
@@ -489,21 +564,37 @@ new file mode 100644
 +      if (!layer->has_frame()) {
 +        continue;
 +      }
-+      const gfx::Point offset = LayerOffsetPx(host);
++      double scale_x = 1.0;
++      double scale_y = 1.0;
++      FrameScale(&scale_x, &scale_y);
++      const gfx::Point offset_px = LayerOffsetPx(host);
++      const int off_x = static_cast<int>(offset_px.x() * scale_x + 0.5);
++      const int off_y = static_cast<int>(offset_px.y() * scale_y + 0.5);
++      const int pop_w =
++          static_cast<int>(layer->size().width() * scale_x + 0.5);
++      const int pop_h =
++          static_cast<int>(layer->size().height() * scale_y + 0.5);
 +      const std::vector<uint8_t>& src_pixels = layer->pixels();
 +      const int src_stride = layer->size().width() * 4;
-+      for (int y = 0; y < layer->size().height(); ++y) {
-+        const int dy = offset.y() + y;
++      for (int y = 0; y < pop_h; ++y) {
++        const int dy = off_y + y;
 +        if (dy < 0 || dy >= height) {
 +          continue;
 +        }
-+        for (int x = 0; x < layer->size().width(); ++x) {
-+          const int dx = offset.x() + x;
++        const int sy = std::min(
++            layer->size().height() - 1,
++            static_cast<int>(y / scale_y));
++        for (int x = 0; x < pop_w; ++x) {
++          const int dx = off_x + x;
 +          if (dx < 0 || dx >= width) {
 +            continue;
 +          }
++          const int sx = std::min(
++              layer->size().width() - 1,
++              static_cast<int>(x / scale_x));
 +          const uint8_t* src = src_pixels.data() +
-+                               static_cast<size_t>(y) * src_stride + x * 4;
++                               static_cast<size_t>(sy) * src_stride +
++                               sx * 4;
 +          uint8_t* out = dst + static_cast<size_t>(dy) * dst_stride +
 +                         dx * 4;
 +          const int alpha = src[3];
@@ -616,7 +707,7 @@ diff --git a/chrome/browser/lumo_embed/lumo_embed_capture.h b/chrome/browser/lum
 new file mode 100644
 --- /dev/null
 +++ b/chrome/browser/lumo_embed/lumo_embed_capture.h
-@@ -0,0 +1,87 @@
+@@ -0,0 +1,88 @@
 +// Copyright 2026 seasea1010
 +// Use of this source code is governed by a BSD-style license that can be
 +// found in the LICENSE file.
@@ -624,6 +715,7 @@ new file mode 100644
 +#ifndef CHROME_BROWSER_LUMO_EMBED_LUMO_EMBED_CAPTURE_H_
 +#define CHROME_BROWSER_LUMO_EMBED_LUMO_EMBED_CAPTURE_H_
 +
++#include <cstddef>
 +#include <cstdint>
 +#include <memory>
 +#include <string>
