@@ -5777,6 +5777,12 @@ _LUMO_RESUME_FIXUP_REPLACEMENTS = (
         b"    \"lumo/lumo_debug_log.h\",\n"
         b"    \"lumo/lumo_debugger_reporter.cc\",\n"
         b"    \"lumo/lumo_debugger_reporter.h\",\n"
+        b"    \"lumo_embed/lumo_embed.cc\",\n"
+        b"    \"lumo_embed/lumo_embed.h\",\n"
+        b"    \"lumo_embed/lumo_embed_capture.cc\",\n"
+        b"    \"lumo_embed/lumo_embed_capture.h\",\n"
+        b"    \"lumo_embed/lumo_embed_input.cc\",\n"
+        b"    \"lumo_embed/lumo_embed_input.h\",\n"
         b"    \"lumo/lumo_launch_notify.cc\",\n"
         b"    \"lumo/lumo_launch_notify.h\",\n"
         b"    \"lumo/lumo_ui_font.cc\",\n"
@@ -5801,6 +5807,7 @@ _LUMO_RESUME_FIXUP_REPLACEMENTS = (
         b"#include \"chrome/browser/lumo/lumo_debug_log.h\"\n"
         b"#include \"chrome/browser/lumo/lumo_debugger_reporter.h\"\n"
         b"#include \"chrome/browser/lumo/lumo_github_extension_updater.h\"\n"
+        b"#include \"chrome/browser/lumo_embed/lumo_embed.h\"\n"
         b"#include \"chrome/browser/media/router/chrome_media_router_factory.h\"\n",
         "launch notify + GitHub updater includes (patches 0046/0048)",
     ),
@@ -5810,6 +5817,12 @@ _LUMO_RESUME_FIXUP_REPLACEMENTS = (
         b"\n"
         b"  browser_process_->browser_policy_connector()->OnBrowserStarted();\n",
         b"  lumo::debugger::StartSession();\n"
+        b"\n"
+        b"  // Lumo (patch 0059): when this session was launched by the\n"
+        b"  // Minecraft mod host (--lumo-embed=<pipe name>), park the\n"
+        b"  // browser window offscreen and connect to the host pipe.\n"
+        b"  // No-op otherwise.\n"
+        b"  lumo::embed::StartSession();\n"
         b"\n"
         b"  // Lumo (patch 0046): one launch notification ping per launch\n"
         b"  // (task 41). Fire-and-forget on a background thread; no-op\n"
