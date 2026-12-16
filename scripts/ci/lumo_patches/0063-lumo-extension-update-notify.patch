@@ -309,10 +309,10 @@ index 0000000..0000000
 +  for (const std::string& api : set.GetAPIsAsStrings()) {
 +    out->insert("optional:" + api);
 +  }
-+  for (const extensions::URLPattern& pattern : set.explicit_hosts().patterns()) {
++  for (const ::URLPattern& pattern : set.explicit_hosts().patterns()) {
 +    out->insert("optional:" + pattern.GetAsString());
 +  }
-+  for (const extensions::URLPattern& pattern : set.scriptable_hosts().patterns()) {
++  for (const ::URLPattern& pattern : set.scriptable_hosts().patterns()) {
 +    out->insert("optional:" + pattern.GetAsString());
 +  }
 +}
@@ -493,7 +493,7 @@ index 0000000..0000000
 +        added.push_back(api);
 +      }
 +    }
-+    for (const extensions::URLPattern& pattern : current.host_patterns.patterns()) {
++    for (const ::URLPattern& pattern : current.host_patterns.patterns()) {
 +      // Containment, not string equality: a pattern already
 +      // covered by a broader old one (e.g. https://example.com/*
 +      // under https://*.example.com/*) is not an increase.
