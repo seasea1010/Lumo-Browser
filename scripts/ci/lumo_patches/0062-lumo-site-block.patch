@@ -2,7 +2,7 @@ diff --git a/chrome/app/settings_strings.grdp b/chrome/app/settings_strings.grdp
 index 0000000..0000000 100644
 --- a/chrome/app/settings_strings.grdp
 +++ b/chrome/app/settings_strings.grdp
-@@ -100,6 +100,39 @@
+@@ -100,6 +100,42 @@
      <message name="IDS_SETTINGS_LUMO_MONITOR_DEBUG_LOG_LABEL" desc="Label for the debug log tail on the Lumo Monitor settings page (Lumo patch 0022, #57)">
        デバッグログ（末尾）
      </message>
@@ -19,13 +19,13 @@ index 0000000..0000000 100644
 +      サイトアクセス制限を有効にする
 +    </message>
 +    <message name="IDS_SETTINGS_LUMO_SITE_BLOCK_ENABLED_DESC" desc="Description of the on/off toggle on the Lumo site access restriction settings page (Lumo patch 0062)">
-+      下の一覧にあるドメイン（サブドメインを含む）は、ここで解除するまで開けなくなります。変更はすぐに反映されます。
++      下の一覧にあるドメイン（サブドメインを含む）は、ここで解除するまで開けなくなります。変更はすぐに反映され、このプロファイルにだけ効きます。
 +    </message>
 +    <message name="IDS_SETTINGS_LUMO_SITE_BLOCK_ADD_LABEL" desc="Label of the domain input on the Lumo site access restriction settings page (Lumo patch 0062)">
 +      ブロックするドメイン
 +    </message>
 +    <message name="IDS_SETTINGS_LUMO_SITE_BLOCK_ADD_DESC" desc="Description of the domain input on the Lumo site access restriction settings page (Lumo patch 0062)">
-+      例: example.com（サブドメインもまとめてブロックされます）
++      例: example.com（サブドメインもまとめてブロックされます。www.example.com と入れると www だけが対象になります。日本語ドメインは xn-- から始まる形で入力してください）
 +    </message>
 +    <message name="IDS_SETTINGS_LUMO_SITE_BLOCK_ADD_BUTTON" desc="Add button on the Lumo site access restriction settings page (Lumo patch 0062)">
 +      追加
@@ -38,6 +38,9 @@ index 0000000..0000000 100644
 +    </message>
 +    <message name="IDS_SETTINGS_LUMO_SITE_BLOCK_EMPTY" desc="Empty-list note on the Lumo site access restriction settings page (Lumo patch 0062)">
 +      ブロック中のドメインはありません。
++    </message>
++    <message name="IDS_SETTINGS_LUMO_SITE_BLOCK_LOAD_ERROR" desc="Error shown when the Lumo site access restriction settings could not be loaded or saved (Lumo patch 0062)">
++      設定を読み込めませんでした。表示されている状態は実際の制限状態とは限りません。ページを開き直してください。
 +    </message>
      <message name="IDS_SETTINGS_LUMO_MONITOR_REFRESH" desc="Refresh button on the Lumo Monitor settings page (Lumo patch 0022)">
        更新
@@ -97,7 +100,7 @@ new file mode 100644
 index 0000000..0000000
 --- /dev/null
 +++ b/chrome/browser/lumo/lumo_site_block.h
-@@ -100,0 +100,83 @@
+@@ -100,0 +100,88 @@
 +// Copyright 2026 seasea1010
 +// Use of this source code is governed by a BSD-style license that can be
 +// found in the LICENSE file.
@@ -146,7 +149,12 @@ index 0000000..0000000
 +// Known limits: WebSocket connections and DNS prefetch are not
 +// URLLoader requests and are not covered; a page already open when
 +// a domain is added keeps what it has loaded until it navigates or
-+// reloads (new requests from it are still cancelled).
++// reloads (new requests from it are still cancelled). The same
++// goes for a page prerendered or held in the back-forward cache
++// before the domain was added: activation of an already-loaded
++// page does not run navigation throttles, so it can still be
++// shown once, though its new requests are cancelled and any
++// reload or navigation lands on the block page.
 +
 +// Normalises what the user typed on the settings page into a bare
 +// registrable-style domain ("https://www.Example.com/path" and
@@ -186,7 +194,7 @@ new file mode 100644
 index 0000000..0000000
 --- /dev/null
 +++ b/chrome/browser/lumo/lumo_site_block.cc
-@@ -100,0 +100,264 @@
+@@ -100,0 +100,289 @@
 +// Copyright 2026 seasea1010
 +// Use of this source code is governed by a BSD-style license that can be
 +// found in the LICENSE file.
@@ -296,13 +304,18 @@ index 0000000..0000000
 +
 +  ThrottleCheckResult WillStartRequest() override { return Check(); }
 +  ThrottleCheckResult WillRedirectRequest() override { return Check(); }
++  // Re-check when the response arrives too, in case the domain was
++  // added while this navigation was already in flight.
++  ThrottleCheckResult WillProcessResponse() override {
++    return Check(/*is_response=*/true);
++  }
 +
 +  const char* GetNameForLogging() override {
 +    return "LumoSiteBlockNavigationThrottle";
 +  }
 +
 + private:
-+  ThrottleCheckResult Check() {
++  ThrottleCheckResult Check(bool is_response = false) {
 +    content::WebContents* web_contents =
 +        navigation_handle()->GetWebContents();
 +    if (!web_contents) {
@@ -314,11 +327,11 @@ index 0000000..0000000
 +    if (!profile || !IsUrlBlocked(profile, url)) {
 +      return PROCEED;
 +    }
-+    // BLOCK_REQUEST (not CANCEL) so the frame lands on the block
-+    // page instead of silently keeping the previous page, for
-+    // subframes as well as the main frame.
-+    return {BLOCK_REQUEST, net::ERR_BLOCKED_BY_CLIENT,
-+            BlockPageHtml(url.host())};
++    // BLOCK_REQUEST / BLOCK_RESPONSE (not CANCEL) so the frame lands
++    // on the block page instead of silently keeping the previous
++    // page, for subframes as well as the main frame.
++    return {is_response ? BLOCK_RESPONSE : BLOCK_REQUEST,
++            net::ERR_BLOCKED_BY_CLIENT, BlockPageHtml(url.host())};
 +  }
 +};
 +
@@ -372,7 +385,7 @@ index 0000000..0000000
 +  if (port_start != std::string::npos) {
 +    text = text.substr(0, port_start);
 +  }
-+  if (!text.empty() && text.back() == '.') {
++  while (!text.empty() && text.back() == '.') {
 +    text.pop_back();
 +  }
 +  if (text.empty() || text.size() > 253 ||
@@ -398,7 +411,27 @@ index 0000000..0000000
 +  return text;
 +}
 +
++namespace {
++
++// "example.com." is the same host as "example.com" (a trailing dot
++// just makes the name fully qualified), and GURL keeps the dot, so
++// strip trailing dots before comparing or the restriction could be
++// bypassed by typing the dotted form.
++std::string_view StripTrailingDots(std::string_view host) {
++  while (!host.empty() && host.back() == '.') {
++    host.remove_suffix(1);
++  }
++  return host;
++}
++
++}  // namespace
++
 +bool HostMatchesDomain(std::string_view host, std::string_view domain) {
++  host = StripTrailingDots(host);
++  domain = StripTrailingDots(domain);
++  if (host.empty() || domain.empty()) {
++    return false;
++  }
 +  if (host == domain) {
 +    return true;
 +  }
@@ -491,6 +524,22 @@ index 0000000..0000000 100644
  
  #if BUILDFLAG(SAFE_BROWSING_AVAILABLE)
    if (auto safe_browsing_throttle = MaybeCreateSafeBrowsingURLLoaderThrottle(
+@@ -100,6 +100,15 @@
+   DCHECK(browser_context);
+   Profile* profile = Profile::FromBrowserContext(browser_context);
+   DCHECK(profile);
+ 
++  // Lumo (patch 0062): keepalive requests (fetch with keepalive,
++  // sendBeacon) get their throttles here instead of
++  // CreateURLLoaderThrottles, so block those too.
++  if (auto site_block_throttle =
++          lumo::site_block::MaybeCreateUrlLoaderThrottle(profile);
++      site_block_throttle) {
++    result.push_back(std::move(site_block_throttle));
++  }
++
+ #if BUILDFLAG(IS_ANDROID)
+   auto [client_data_header, unused_is_custom_tab] =
 diff --git a/chrome/browser/resources/settings/BUILD.gn b/chrome/browser/resources/settings/BUILD.gn
 index 0000000..0000000 100644
 --- a/chrome/browser/resources/settings/BUILD.gn
@@ -586,7 +635,7 @@ new file mode 100644
 index 0000000..0000000
 --- /dev/null
 +++ b/chrome/browser/resources/settings/lumo_site_block_page/lumo_site_block_page.html.ts
-@@ -100,0 +100,53 @@
+@@ -100,0 +100,60 @@
 +// Copyright 2026 seasea1010
 +// Use of this source code is governed by a BSD-style license that can be
 +// found in the LICENSE file.
@@ -606,6 +655,7 @@ index 0000000..0000000
 +    </div>
 +    <cr-toggle id="lumoSiteBlockEnabled"
 +        ?checked="${this.info_?.enabled ?? false}"
++        ?disabled="${!this.info_ || this.loadError_}"
 +        @change="${this.onEnabledChange_}"
 +        aria-label="$i18n{lumoSiteBlockEnabledLabel}">
 +    </cr-toggle>
@@ -617,12 +667,18 @@ index 0000000..0000000
 +    </div>
 +    <input id="lumoSiteBlockDomainInput" type="text"
 +        placeholder="example.com" spellcheck="false"
++        ?disabled="${!this.info_ || this.loadError_}"
 +        aria-label="$i18n{lumoSiteBlockAddLabel}"
 +        @keydown="${this.onDomainKeydown_}">
-+    <cr-button id="lumoSiteBlockAdd" @click="${this.onAddClick_}">
++    <cr-button id="lumoSiteBlockAdd" @click="${this.onAddClick_}"
++        ?disabled="${!this.info_ || this.loadError_}">
 +      $i18n{lumoSiteBlockAddButton}
 +    </cr-button>
 +  </div>
++  ${this.loadError_ ? html`
++  <div class="cr-row">
++    <div class="secondary">$i18n{lumoSiteBlockLoadError}</div>
++  </div>` : ''}
 +  ${this.info_?.error ? html`
 +  <div class="cr-row">
 +    <div class="secondary">$i18n{lumoSiteBlockInvalid}</div>
@@ -645,7 +701,7 @@ new file mode 100644
 index 0000000..0000000
 --- /dev/null
 +++ b/chrome/browser/resources/settings/lumo_site_block_page/lumo_site_block_page.ts
-@@ -100,0 +100,114 @@
+@@ -100,0 +100,140 @@
 +// Copyright 2026 seasea1010
 +// Use of this source code is governed by a BSD-style license that can be
 +// found in the LICENSE file.
@@ -668,6 +724,8 @@ index 0000000..0000000
 +
 +import {I18nMixinLit} from 'chrome://resources/cr_elements/i18n_mixin_lit.js';
 +import {CrLitElement} from 'chrome://resources/lit/v3_0/lit.rollup.js';
++
++import {getSearchManager} from '../search_settings.js';
 +
 +import {getCss} from './lumo_site_block_page.css.js';
 +import {getHtml} from './lumo_site_block_page.html.js';
@@ -694,10 +752,12 @@ index 0000000..0000000
 +  static override get properties() {
 +    return {
 +      info_: {type: Object},
++      loadError_: {type: Boolean},
 +    };
 +  }
 +
 +  protected accessor info_: LumoSiteBlockInfo|null = null;
++  protected accessor loadError_ = false;
 +
 +  private browserProxy_ = LumoSiteBlockBrowserProxyImpl.getInstance();
 +
@@ -705,9 +765,11 @@ index 0000000..0000000
 +    super.connectedCallback();
 +    this.browserProxy_.getLumoSiteBlockInfo().then(info => {
 +      this.info_ = info;
++      this.loadError_ = false;
 +    }).catch(() => {
-+      // Never leave the page blank if the info request fails.
-+      this.info_ = {enabled: false, domains: [], error: false};
++      // Do not pretend the restriction is off / the list is empty:
++      // say the state could not be loaded and disable the controls.
++      this.loadError_ = true;
 +    });
 +  }
 +
@@ -715,11 +777,18 @@ index 0000000..0000000
 +    const enabled = (event.target as HTMLInputElement).checked;
 +    this.browserProxy_.setLumoSiteBlockEnabled(enabled).then(info => {
 +      this.info_ = info;
++      this.loadError_ = false;
++    }).catch(() => {
++      // The toggle may not have taken effect; do not show a state
++      // that might not be real.
++      this.loadError_ = true;
++      this.requestUpdate();
 +    });
 +  }
 +
 +  protected onDomainKeydown_(event: KeyboardEvent) {
-+    if (event.key === 'Enter') {
++    // Ignore the Enter that confirms an IME conversion.
++    if (event.key === 'Enter' && !event.isComposing) {
 +      this.onAddClick_();
 +    }
 +  }
@@ -733,9 +802,12 @@ index 0000000..0000000
 +    }
 +    this.browserProxy_.addLumoSiteBlockDomain(domain).then(info => {
 +      this.info_ = info;
++      this.loadError_ = false;
 +      if (!info.error && input) {
 +        input.value = '';
 +      }
++    }).catch(() => {
++      this.loadError_ = true;
 +    });
 +  }
 +
@@ -747,7 +819,17 @@ index 0000000..0000000
 +    }
 +    this.browserProxy_.removeLumoSiteBlockDomain(domain).then(info => {
 +      this.info_ = info;
++      this.loadError_ = false;
++    }).catch(() => {
++      this.loadError_ = true;
 +    });
++  }
++
++  // SettingsPlugin implementation: without this, settings search
++  // throws on this page and the search spinner never stops.
++  async searchContents(query: string) {
++    const searchRequest = await getSearchManager().search(query, this);
++    return searchRequest.getSearchResult();
 +  }
 +}
 +
@@ -1149,7 +1231,7 @@ diff --git a/chrome/browser/ui/webui/settings/settings_localized_strings_provide
 index 0000000..0000000 100644
 --- a/chrome/browser/ui/webui/settings/settings_localized_strings_provider.cc
 +++ b/chrome/browser/ui/webui/settings/settings_localized_strings_provider.cc
-@@ -100,6 +100,28 @@
+@@ -100,6 +100,30 @@
         IDS_SETTINGS_LUMO_MONITOR_MILESTONE_LABEL},
        {"lumoMonitorDebugLogLabel",
         IDS_SETTINGS_LUMO_MONITOR_DEBUG_LOG_LABEL},
@@ -1175,6 +1257,54 @@ index 0000000..0000000 100644
 +       IDS_SETTINGS_LUMO_SITE_BLOCK_INVALID},
 +      {"lumoSiteBlockEmpty",
 +       IDS_SETTINGS_LUMO_SITE_BLOCK_EMPTY},
++      {"lumoSiteBlockLoadError",
++       IDS_SETTINGS_LUMO_SITE_BLOCK_LOAD_ERROR},
        {"lumoMonitorCrashLabel",
         IDS_SETTINGS_LUMO_MONITOR_CRASH_LABEL},
        {"lumoMonitorRefresh", IDS_SETTINGS_LUMO_MONITOR_REFRESH},
+diff --git a/chrome/browser/resources/settings/lumo_font_page/lumo_font_page.ts b/chrome/browser/resources/settings/lumo_font_page/lumo_font_page.ts
+index 0000000..0000000 100644
+--- a/chrome/browser/resources/settings/lumo_font_page/lumo_font_page.ts
++++ b/chrome/browser/resources/settings/lumo_font_page/lumo_font_page.ts
+@@ -100,4 +100,5 @@
+ import {LifetimeBrowserProxyImpl} from
+     '/shared/settings/lifetime_browser_proxy.js';
+ 
++import {getSearchManager} from '../search_settings.js';
+ import {getCss} from './lumo_font_page.css.js';
+@@ -100,4 +100,12 @@
+     return this.info_.currentFont;
+   }
++
++  // SettingsPlugin implementation (see the site-block page):
++  // without this, settings search throws on this page and the
++  // search spinner never stops.
++  async searchContents(query: string) {
++    const searchRequest = await getSearchManager().search(query, this);
++    return searchRequest.getSearchResult();
++  }
+ }
+ 
+diff --git a/chrome/browser/resources/settings/lumo_monitor_page/lumo_monitor_page.ts b/chrome/browser/resources/settings/lumo_monitor_page/lumo_monitor_page.ts
+index 0000000..0000000 100644
+--- a/chrome/browser/resources/settings/lumo_monitor_page/lumo_monitor_page.ts
++++ b/chrome/browser/resources/settings/lumo_monitor_page/lumo_monitor_page.ts
+@@ -100,4 +100,5 @@
+ import {Router} from '../router.js';
+ 
+ import {getCss} from './lumo_monitor_page.css.js';
++import {getSearchManager} from '../search_settings.js';
+ import {getHtml} from './lumo_monitor_page.html.js';
+@@ -100,4 +100,12 @@
+     return this.info_.debugLogTail.join('\n');
+   }
++
++  // SettingsPlugin implementation (see the site-block page):
++  // without this, settings search throws on this page and the
++  // search spinner never stops.
++  async searchContents(query: string) {
++    const searchRequest = await getSearchManager().search(query, this);
++    return searchRequest.getSearchResult();
++  }
+ }
+ 
