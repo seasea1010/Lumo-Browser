@@ -93,7 +93,7 @@ new file mode 100644
 index 0000000..0000000
 --- /dev/null
 +++ b/chrome/browser/lumo/lumo_extension_update_notifier.h
-@@ -100,0 +100,137 @@
+@@ -100,0 +100,143 @@
 +// Copyright 2026 seasea1010
 +// Use of this source code is governed by a BSD-style license that can be
 +// found in the LICENSE file.
@@ -174,12 +174,18 @@ index 0000000..0000000
 +    // Granted host patterns (explicit + scriptable, active +
 +    // withheld), kept as patterns so containment can be checked
 +    // instead of comparing strings.
-+    URLPatternSet host_patterns;
++    extensions::URLPatternSet host_patterns;
 +    // Optional permissions declared in the manifest (API names
 +    // and host pattern strings, prefixed to tell them apart).
 +    // Not granted until the user approves them at runtime, but a
 +    // new one appearing in an update is worth reporting.
 +    std::set<std::string> optional_permissions;
++
++    // extensions::URLPatternSet is move-only (copy deleted, see
++    // extensions/common/url_pattern_set.h), so Snapshot is
++    // move-only too; Clone() is the explicit copy, via
++    // URLPatternSet::Clone().
++    Snapshot Clone() const;
 +  };
 +
 +  static Snapshot TakeSnapshot(const extensions::Extension& extension);
@@ -236,7 +242,7 @@ new file mode 100644
 index 0000000..0000000
 --- /dev/null
 +++ b/chrome/browser/lumo/lumo_extension_update_notifier.cc
-@@ -100,0 +100,351 @@
+@@ -100,0 +100,362 @@
 +// Copyright 2026 seasea1010
 +// Use of this source code is governed by a BSD-style license that can be
 +// found in the LICENSE file.
@@ -290,7 +296,7 @@ index 0000000..0000000
 +
 +void AddGrantedPermissions(const extensions::PermissionSet& set,
 +                           std::set<std::string>* api_permissions,
-+                           URLPatternSet* host_patterns) {
++                           extensions::URLPatternSet* host_patterns) {
 +  for (const std::string& api : set.GetAPIsAsStrings()) {
 +    api_permissions->insert(api);
 +  }
@@ -303,10 +309,10 @@ index 0000000..0000000
 +  for (const std::string& api : set.GetAPIsAsStrings()) {
 +    out->insert("optional:" + api);
 +  }
-+  for (const URLPattern& pattern : set.explicit_hosts().patterns()) {
++  for (const extensions::URLPattern& pattern : set.explicit_hosts().patterns()) {
 +    out->insert("optional:" + pattern.GetAsString());
 +  }
-+  for (const URLPattern& pattern : set.scriptable_hosts().patterns()) {
++  for (const extensions::URLPattern& pattern : set.scriptable_hosts().patterns()) {
 +    out->insert("optional:" + pattern.GetAsString());
 +  }
 +}
@@ -421,6 +427,16 @@ index 0000000..0000000
 +  return snapshot;
 +}
 +
++LumoExtensionUpdateNotifier::Snapshot
++LumoExtensionUpdateNotifier::Snapshot::Clone() const {
++  Snapshot copy;
++  copy.version = version;
++  copy.api_permissions = api_permissions;
++  copy.host_patterns = host_patterns.Clone();
++  copy.optional_permissions = optional_permissions;
++  return copy;
++}
++
 +void LumoExtensionUpdateNotifier::OnExtensionLoaded(
 +    content::BrowserContext* browser_context,
 +    const extensions::Extension* extension) {
@@ -458,8 +474,9 @@ index 0000000..0000000
 +  Snapshot current = TakeSnapshot(extension);
 +  auto it = snapshots_.find(extension.id());
 +  const bool had_snapshot = it != snapshots_.end();
-+  Snapshot previous = had_snapshot ? it->second : Snapshot();
-+  snapshots_[extension.id()] = current;
++  Snapshot previous =
++      had_snapshot ? it->second.Clone() : Snapshot();
++  snapshots_[extension.id()] = current.Clone();
 +
 +  if (!ShouldNotify(extension)) {
 +    return;
@@ -476,7 +493,7 @@ index 0000000..0000000
 +        added.push_back(api);
 +      }
 +    }
-+    for (const URLPattern& pattern : current.host_patterns.patterns()) {
++    for (const extensions::URLPattern& pattern : current.host_patterns.patterns()) {
 +      // Containment, not string equality: a pattern already
 +      // covered by a broader old one (e.g. https://example.com/*
 +      // under https://*.example.com/*) is not an increase.
