@@ -1,0 +1,664 @@
+diff --git a/chrome/app/generated_resources.grd b/chrome/app/generated_resources.grd
+index 0000000..0000000 100644
+--- a/chrome/app/generated_resources.grd
++++ b/chrome/app/generated_resources.grd
+@@ -100,4 +100,19 @@
+     <message name="IDS_LUMO_SIDEBAR_COLLAPSE" desc="Tooltip of the button that collapses the Lumo sidebar icon bar to a narrow strip.">
+       サイドバーを折りたたむ
+     </message>
++    <message name="IDS_LUMO_EXT_NOTIFY_UPDATED_TITLE" desc="Title of the notification shown when an extension was updated (Lumo patch 0063).">
++      拡張機能が更新されました
++    </message>
++    <message name="IDS_LUMO_EXT_NOTIFY_UPDATED_BODY" desc="Body of the notification shown when an extension was updated; old and new versions (Lumo patch 0063).">
++      <ph name="EXTENSION_NAME">$1<ex>uBlock Origin</ex></ph> がバージョン <ph name="OLD_VERSION">$2<ex>1.0</ex></ph> から <ph name="NEW_VERSION">$3<ex>1.1</ex></ph> に更新されました。
++    </message>
++    <message name="IDS_LUMO_EXT_NOTIFY_UPDATED_BODY_NO_OLD" desc="Body of the notification shown when an extension was updated and the old version is unknown (Lumo patch 0063).">
++      <ph name="EXTENSION_NAME">$1<ex>uBlock Origin</ex></ph> がバージョン <ph name="NEW_VERSION">$2<ex>1.1</ex></ph> に更新されました。
++    </message>
++    <message name="IDS_LUMO_EXT_NOTIFY_PERMISSION_TITLE" desc="Title of the notification shown when an extension update increased its permissions (Lumo patch 0063).">
++      拡張機能の権限が増えました
++    </message>
++    <message name="IDS_LUMO_EXT_NOTIFY_PERMISSION_BODY" desc="Body of the notification shown when an extension update increased its permissions; lists the added permissions (Lumo patch 0063).">
++      <ph name="EXTENSION_NAME">$1<ex>uBlock Origin</ex></ph> の更新で、新しい権限（<ph name="PERMISSIONS">$2<ex>tabs, https://example.com/*</ex></ph>）が追加されました。許可するまでこの拡張機能は無効のままです。
++    </message>
+     <message name="IDS_LUMO_SIDEBAR_EXPAND" desc="Tooltip of the button that expands the collapsed Lumo sidebar icon bar.">
+diff --git a/chrome/app/settings_strings.grdp b/chrome/app/settings_strings.grdp
+index 0000000..0000000 100644
+--- a/chrome/app/settings_strings.grdp
++++ b/chrome/app/settings_strings.grdp
+@@ -100,6 +100,12 @@
+     <message name="IDS_SETTINGS_LUMO_SITE_BLOCK_EMPTY" desc="Empty-list note on the Lumo site access restriction settings page (Lumo patch 0062)">
+       ブロック中のドメインはありません。
+     </message>
++    <message name="IDS_SETTINGS_LUMO_HUB_EXT_NOTIFY_LABEL" desc="Label of the extension update notification toggle on the Lumo hub settings page (Lumo patch 0063)">
++      拡張機能の更新・権限変更を通知する
++    </message>
++    <message name="IDS_SETTINGS_LUMO_HUB_EXT_NOTIFY_DESC" desc="Description of the extension update notification toggle on the Lumo hub settings page (Lumo patch 0063)">
++      拡張機能が更新されたときと、更新で権限が増えたときに通知します
++    </message>
+     <message name="IDS_SETTINGS_LUMO_MONITOR_REFRESH" desc="Refresh button on the Lumo Monitor settings page (Lumo patch 0022)">
+       更新
+     </message>
+diff --git a/chrome/common/pref_names.h b/chrome/common/pref_names.h
+index 0000000..0000000 100644
+--- a/chrome/common/pref_names.h
++++ b/chrome/common/pref_names.h
+@@ -100,6 +100,12 @@
+     "lumo.site_block.enabled";
+ inline constexpr char kLumoSiteBlockDomains[] =
+     "lumo.site_block.domains";
++
++// Lumo extension update notifications (patch 0063): notify when
++// an extension is updated or an update increases its
++// permissions. Default on; toggled on the Lumo hub page.
++inline constexpr char kLumoExtensionNotifyEnabled[] =
++    "lumo.extension_notify.enabled";
+ 
+ // Lumo NTP customization (patches 0050-0052, task 38): the whole
+ // new-tab customization as one dictionary pref (JSON-shaped; see
+diff --git a/chrome/browser/ui/browser_ui_prefs.cc b/chrome/browser/ui/browser_ui_prefs.cc
+index 0000000..0000000 100644
+--- a/chrome/browser/ui/browser_ui_prefs.cc
++++ b/chrome/browser/ui/browser_ui_prefs.cc
+@@ -100,6 +100,8 @@
+   registry->RegisterBooleanPref(prefs::kLumoSiteBlockEnabled, true);
+   registry->RegisterListPref(prefs::kLumoSiteBlockDomains,
+                              base::ListValue());
++  registry->RegisterBooleanPref(prefs::kLumoExtensionNotifyEnabled,
++                                true);
+   registry->RegisterBooleanPref(prefs::kWebAppCreateInAppsMenu, true);
+   registry->RegisterBooleanPref(prefs::kWebAppCreateInQuickLaunchBar, true);
+   registry->RegisterBooleanPref(
+diff --git a/chrome/browser/BUILD.gn b/chrome/browser/BUILD.gn
+index 0000000..0000000 100644
+--- a/chrome/browser/BUILD.gn
++++ b/chrome/browser/BUILD.gn
+@@ -100,6 +100,8 @@
+     "memory_details.cc",
+     "lumo/lumo_site_block.cc",
+     "lumo/lumo_site_block.h",
++    "lumo/lumo_extension_update_notifier.cc",
++    "lumo/lumo_extension_update_notifier.h",
+     "net_benchmarking.cc",
+     "platform_util_internal.cc",
+     "process_resource_usage.cc",
+diff --git a/chrome/browser/lumo/lumo_extension_update_notifier.h b/chrome/browser/lumo/lumo_extension_update_notifier.h
+new file mode 100644
+index 0000000..0000000
+--- /dev/null
++++ b/chrome/browser/lumo/lumo_extension_update_notifier.h
+@@ -100,0 +100,99 @@
++// Copyright 2026 seasea1010
++// Use of this source code is governed by a BSD-style license that can be
++// found in the LICENSE file.
++
++#ifndef CHROME_BROWSER_LUMO_LUMO_EXTENSION_UPDATE_NOTIFIER_H_
++#define CHROME_BROWSER_LUMO_LUMO_EXTENSION_UPDATE_NOTIFIER_H_
++
++#include <map>
++#include <set>
++#include <string>
++
++#include "base/memory/raw_ptr.h"
++#include "base/scoped_observation.h"
++#include "components/keyed_service/core/keyed_service.h"
++#include "extensions/browser/extension_registry_observer.h"
++
++class Profile;
++
++namespace extensions {
++class Extension;
++class ExtensionRegistry;
++}  // namespace extensions
++
++namespace lumo::extension_notify {
++
++// Per-profile service behind Lumo patch 0063: shows a notification
++// when an installed extension is UPDATED (version change) and when
++// an update increases its permissions (new API permissions or new
++// host patterns). First-time installs are not notified. This only
++// observes ExtensionRegistry events and never touches the install
++// flow, so Chrome's standard behaviour for permission increases
++// (the extension stays disabled until the user approves) is
++// unchanged. The toggle is the profile pref
++// prefs::kLumoExtensionNotifyEnabled (default on), on the Lumo hub
++// settings page.
++//
++// Detection: a snapshot of every installed extension's version and
++// permission strings is kept from service start (initial scan of
++// the registry) and refreshed on load/install/uninstall events.
++// OnExtensionInstalled with is_update=true diffs the new extension
++// against the snapshot; whatever is new is what the notification
++// reports. A snapshot entry missing at update time (service started
++// after the extension was loaded) still yields an update
++// notification with the new version, just without the old version
++// or a permission diff.
++class LumoExtensionUpdateNotifier
++    : public KeyedService,
++      public extensions::ExtensionRegistryObserver {
++ public:
++  explicit LumoExtensionUpdateNotifier(Profile* profile);
++  LumoExtensionUpdateNotifier(const LumoExtensionUpdateNotifier&) =
++      delete;
++  LumoExtensionUpdateNotifier& operator=(
++      const LumoExtensionUpdateNotifier&) = delete;
++  ~LumoExtensionUpdateNotifier() override;
++
++  // KeyedService:
++  void Shutdown() override;
++
++ private:
++  struct Snapshot {
++    std::string version;
++    std::set<std::string> permissions;
++  };
++
++  static Snapshot TakeSnapshot(const extensions::Extension& extension);
++
++  void Notify(const extensions::Extension& extension,
++              const std::u16string& title,
++              const std::u16string& body);
++
++  // extensions::ExtensionRegistryObserver:
++  void OnExtensionLoaded(content::BrowserContext* browser_context,
++                         const extensions::Extension* extension) override;
++  void OnExtensionInstalled(content::BrowserContext* browser_context,
++                            const extensions::Extension* extension,
++                            bool is_update) override;
++  void OnExtensionUninstalled(content::BrowserContext* browser_context,
++                              const extensions::Extension* extension,
++                              extensions::UninstallReason reason) override;
++
++  raw_ptr<Profile> profile_;
++  std::map<std::string, Snapshot> snapshots_;
++  base::ScopedObservation<extensions::ExtensionRegistry,
++                          extensions::ExtensionRegistryObserver>
++      registry_observation_{this};
++};
++
++// Returns the profile's notifier, creating it on first use.
++LumoExtensionUpdateNotifier* GetForProfile(Profile* profile);
++
++// Creates the notifier for every loaded, non-incognito profile.
++// Called once from ChromeBrowserMainParts::PostBrowserStart (patch
++// 0063).
++void StartForLoadedProfiles();
++
++}  // namespace lumo::extension_notify
++
++#endif  // CHROME_BROWSER_LUMO_LUMO_EXTENSION_UPDATE_NOTIFIER_H_
+diff --git a/chrome/browser/lumo/lumo_extension_update_notifier.cc b/chrome/browser/lumo/lumo_extension_update_notifier.cc
+new file mode 100644
+index 0000000..0000000
+--- /dev/null
++++ b/chrome/browser/lumo/lumo_extension_update_notifier.cc
+@@ -100,0 +100,233 @@
++// Copyright 2026 seasea1010
++// Use of this source code is governed by a BSD-style license that can be
++// found in the LICENSE file.
++
++#include "chrome/browser/lumo/lumo_extension_update_notifier.h"
++
++#include <memory>
++#include <utility>
++#include <vector>
++
++#include "base/memory/ref_counted.h"
++#include "base/no_destructor.h"
++#include "base/strings/string_util.h"
++#include "base/strings/utf_string_conversions.h"
++#include "chrome/browser/browser_process.h"
++#include "chrome/browser/notifications/notification_display_service.h"
++#include "chrome/browser/notifications/notification_display_service_factory.h"
++#include "chrome/browser/notifications/notification_handler.h"
++#include "chrome/browser/profiles/profile.h"
++#include "chrome/browser/profiles/profile_keyed_service_factory.h"
++#include "chrome/browser/profiles/profile_manager.h"
++#include "chrome/browser/profiles/profile_selections.h"
++#include "chrome/common/pref_names.h"
++#include "chrome/grit/generated_resources.h"
++#include "components/keyed_service/content/browser_context_dependency_manager.h"
++#include "components/prefs/pref_service.h"
++#include "content/public/browser/browser_context.h"
++#include "extensions/browser/extension_registry.h"
++#include "extensions/common/extension.h"
++#include "extensions/common/permissions/permission_set.h"
++#include "extensions/common/permissions/permissions_data.h"
++#include "ui/base/l10n/l10n_util.h"
++#include "ui/message_center/public/cpp/notification.h"
++#include "ui/message_center/public/cpp/notification_delegate.h"
++#include "ui/message_center/public/cpp/notifier_id.h"
++#include "url/gurl.h"
++
++namespace lumo::extension_notify {
++
++namespace {
++
++constexpr char kNotifierId[] = "lumo_extension_update_notifier";
++
++void AddPermissionStrings(const extensions::PermissionSet& set,
++                          std::set<std::string>* out) {
++  for (const std::string& api : set.GetAPIsAsStrings()) {
++    out->insert(api);
++  }
++  for (const URLPattern& pattern : set.explicit_hosts().patterns()) {
++    out->insert(pattern.GetAsString());
++  }
++  for (const URLPattern& pattern : set.scriptable_hosts().patterns()) {
++    out->insert(pattern.GetAsString());
++  }
++}
++
++class NotifierFactory : public ProfileKeyedServiceFactory {
++ public:
++  static LumoExtensionUpdateNotifier* GetForProfile(Profile* profile) {
++    return static_cast<LumoExtensionUpdateNotifier*>(
++        GetInstance()->GetServiceForBrowserContext(profile,
++                                                   /*create=*/true));
++  }
++  static NotifierFactory* GetInstance() {
++    static base::NoDestructor<NotifierFactory> instance;
++    return instance.get();
++  }
++
++ private:
++  friend class base::NoDestructor<NotifierFactory>;
++  NotifierFactory()
++      : ProfileKeyedServiceFactory(
++            "LumoExtensionUpdateNotifier",
++            ProfileSelections::Builder()
++                .WithRegular(ProfileSelection::kOriginalOnly)
++                .Build()) {}
++  std::unique_ptr<KeyedService> BuildServiceInstanceForBrowserContext(
++      content::BrowserContext* context) const override {
++    return std::make_unique<LumoExtensionUpdateNotifier>(
++        Profile::FromBrowserContext(context));
++  }
++};
++
++}  // namespace
++
++LumoExtensionUpdateNotifier::LumoExtensionUpdateNotifier(Profile* profile)
++    : profile_(profile) {
++  extensions::ExtensionRegistry* registry =
++      extensions::ExtensionRegistry::Get(profile_);
++  if (!registry) {
++    return;
++  }
++  // Baseline: everything already installed, so the first update
++  // after startup can be diffed (old version, added permissions).
++  for (const auto& extension :
++       registry->GenerateInstalledExtensionsSet()) {
++    snapshots_[extension->id()] = TakeSnapshot(*extension);
++  }
++  registry_observation_.Observe(registry);
++}
++
++LumoExtensionUpdateNotifier::~LumoExtensionUpdateNotifier() = default;
++
++void LumoExtensionUpdateNotifier::Shutdown() {
++  registry_observation_.Reset();
++}
++
++// static
++LumoExtensionUpdateNotifier::Snapshot
++LumoExtensionUpdateNotifier::TakeSnapshot(
++    const extensions::Extension& extension) {
++  Snapshot snapshot;
++  snapshot.version = extension.VersionString();
++  const extensions::PermissionsData* data = extension.permissions_data();
++  if (data) {
++    // Active plus withheld: a permission-increasing update that is
++    // waiting for user approval may not be fully "active" yet, and
++    // the point is to report what the new version asks for.
++    AddPermissionStrings(data->active_permissions(),
++                         &snapshot.permissions);
++    AddPermissionStrings(data->withheld_permissions(),
++                         &snapshot.permissions);
++  }
++  return snapshot;
++}
++
++void LumoExtensionUpdateNotifier::OnExtensionLoaded(
++    content::BrowserContext* browser_context,
++    const extensions::Extension* extension) {
++  // Keep the baseline current without notifying: loads happen at
++  // startup and after approval of a permission increase.
++  if (!snapshots_.contains(extension->id())) {
++    snapshots_[extension->id()] = TakeSnapshot(*extension);
++  }
++}
++
++void LumoExtensionUpdateNotifier::OnExtensionInstalled(
++    content::BrowserContext* browser_context,
++    const extensions::Extension* extension,
++    bool is_update) {
++  Snapshot current = TakeSnapshot(*extension);
++  auto it = snapshots_.find(extension->id());
++  const bool had_snapshot = it != snapshots_.end();
++  Snapshot previous = had_snapshot ? it->second : Snapshot();
++  snapshots_[extension->id()] = current;
++
++  if (!is_update) {
++    return;  // First install: no notification (patch 0063 spec).
++  }
++  if (!profile_->GetPrefs()->GetBoolean(
++          prefs::kLumoExtensionNotifyEnabled)) {
++    return;
++  }
++
++  std::vector<std::string> added;
++  if (had_snapshot) {
++    for (const std::string& permission : current.permissions) {
++      if (!previous.permissions.contains(permission)) {
++        added.push_back(permission);
++      }
++    }
++  }
++
++  const std::u16string name = base::UTF8ToUTF16(extension->name());
++  if (!added.empty()) {
++    Notify(
++        *extension,
++        l10n_util::GetStringUTF16(
++            IDS_LUMO_EXT_NOTIFY_PERMISSION_TITLE),
++        l10n_util::GetStringFUTF16(
++            IDS_LUMO_EXT_NOTIFY_PERMISSION_BODY, name,
++            base::UTF8ToUTF16(base::JoinString(added, ", "))));
++  }
++  if (!had_snapshot || previous.version != current.version) {
++    Notify(
++        *extension,
++        l10n_util::GetStringUTF16(IDS_LUMO_EXT_NOTIFY_UPDATED_TITLE),
++        had_snapshot
++            ? l10n_util::GetStringFUTF16(
++                  IDS_LUMO_EXT_NOTIFY_UPDATED_BODY, name,
++                  base::UTF8ToUTF16(previous.version),
++                  base::UTF8ToUTF16(current.version))
++            : l10n_util::GetStringFUTF16(
++                  IDS_LUMO_EXT_NOTIFY_UPDATED_BODY_NO_OLD, name,
++                  base::UTF8ToUTF16(current.version)));
++  }
++}
++
++void LumoExtensionUpdateNotifier::OnExtensionUninstalled(
++    content::BrowserContext* browser_context,
++    const extensions::Extension* extension,
++    extensions::UninstallReason reason) {
++  snapshots_.erase(extension->id());
++}
++
++void LumoExtensionUpdateNotifier::Notify(
++    const extensions::Extension& extension,
++    const std::u16string& title,
++    const std::u16string& body) {
++  NotificationDisplayService* display_service =
++      NotificationDisplayServiceFactory::GetForProfile(profile_);
++  if (!display_service) {
++    return;
++  }
++  message_center::Notification notification(
++      message_center::NotificationType::NOTIFICATION_TYPE_SIMPLE,
++      kNotifierId + extension.id(), title, body, ui::ImageModel(),
++      std::u16string(), GURL(),
++      message_center::NotifierId(message_center::NotifierType::APPLICATION,
++                                 kNotifierId),
++      message_center::RichNotificationData(),
++      base::MakeRefCounted<message_center::NotificationDelegate>());
++  display_service->Display(NotificationHandler::Type::TRANSIENT,
++                           notification, /*metadata=*/nullptr);
++}
++
++LumoExtensionUpdateNotifier* GetForProfile(Profile* profile) {
++  return NotifierFactory::GetForProfile(profile);
++}
++
++void StartForLoadedProfiles() {
++  ProfileManager* manager = g_browser_process->profile_manager();
++  if (!manager) {
++    return;
++  }
++  for (Profile* profile : manager->GetLoadedProfiles()) {
++    if (profile && !profile->IsOffTheRecord()) {
++      NotifierFactory::GetForProfile(profile);
++    }
++  }
++}
++
++}  // namespace lumo::extension_notify
+diff --git a/chrome/browser/chrome_browser_main.cc b/chrome/browser/chrome_browser_main.cc
+index 0000000..0000000 100644
+--- a/chrome/browser/chrome_browser_main.cc
++++ b/chrome/browser/chrome_browser_main.cc
+@@ -100,6 +100,7 @@
+ #include "chrome/browser/lumo/lumo_github_extension_updater.h"
+ #include "chrome/browser/lumo_embed/lumo_embed.h"
+ #include "chrome/browser/media/router/chrome_media_router_factory.h"
++#include "chrome/browser/lumo/lumo_extension_update_notifier.h"
+ #include "chrome/browser/media/webrtc/media_capture_devices_dispatcher.h"
+ #include "chrome/browser/media/webrtc/webrtc_log_util.h"
+ #include "chrome/browser/memory/chrome_browser_main_extra_parts_memory.h"
+@@ -100,6 +100,10 @@
+       "PostBrowserStart");
+ 
+   browser_process_->browser_policy_connector()->OnBrowserStarted();
++
++  // Lumo (patch 0063): extension update / permission-increase
++  // notifications for every loaded profile.
++  lumo::extension_notify::StartForLoadedProfiles();
+ 
+ #if BUILDFLAG(ENABLE_PROCESS_SINGLETON)
+   // Allow ProcessSingleton to process messages.
+diff --git a/chrome/browser/ui/webui/settings/lumo_site_block_handler.h b/chrome/browser/ui/webui/settings/lumo_site_block_handler.h
+index 0000000..0000000 100644
+--- a/chrome/browser/ui/webui/settings/lumo_site_block_handler.h
++++ b/chrome/browser/ui/webui/settings/lumo_site_block_handler.h
+@@ -100,5 +100,9 @@
+ //                               domain (invalid input is ignored
+ //                               and reported back via "error");
+-//   "removeLumoSiteBlockDomain" - drops one domain.
++//   "removeLumoSiteBlockDomain" - drops one domain;
++//   "setLumoExtensionNotifyEnabled" - extension update /
++//       permission-increase notification toggle (patch 0063),
++//       shown on the Lumo hub page; its state rides along in
++//       the info dictionary as "extensionNotifyEnabled".
+ // Everything is stored in profile prefs and read live by the
+ // enforcement code, so changes apply immediately.
+@@ -100,6 +100,7 @@
+   void HandleSetEnabled(const base::ListValue& args);
+   void HandleAddDomain(const base::ListValue& args);
+   void HandleRemoveDomain(const base::ListValue& args);
++  void HandleSetExtensionNotifyEnabled(const base::ListValue& args);
+ 
+   const raw_ptr<Profile> profile_;
+ };
+diff --git a/chrome/browser/ui/webui/settings/lumo_site_block_handler.cc b/chrome/browser/ui/webui/settings/lumo_site_block_handler.cc
+index 0000000..0000000 100644
+--- a/chrome/browser/ui/webui/settings/lumo_site_block_handler.cc
++++ b/chrome/browser/ui/webui/settings/lumo_site_block_handler.cc
+@@ -100,6 +100,11 @@
+       "removeLumoSiteBlockDomain",
+       base::BindRepeating(&LumoSiteBlockHandler::HandleRemoveDomain,
+                           base::Unretained(this)));
++  web_ui()->RegisterMessageCallback(
++      "setLumoExtensionNotifyEnabled",
++      base::BindRepeating(
++          &LumoSiteBlockHandler::HandleSetExtensionNotifyEnabled,
++          base::Unretained(this)));
+ }
+ 
+ void LumoSiteBlockHandler::OnJavascriptAllowed() {}
+@@ -100,6 +100,9 @@
+   }
+   info.Set("domains", std::move(domains));
+   info.Set("error", error);
++  info.Set("extensionNotifyEnabled",
++           profile_->GetPrefs()->GetBoolean(
++               prefs::kLumoExtensionNotifyEnabled));
+   return info;
+ }
+ 
+@@ -100,4 +100,15 @@
+   ResolveJavascriptCallback(args[0], base::Value(BuildInfo()));
+ }
+ 
++void LumoSiteBlockHandler::HandleSetExtensionNotifyEnabled(
++    const base::ListValue& args) {
++  AllowJavascript();
++  CHECK_EQ(2U, args.size());
++  if (std::optional<bool> enabled = args[1].GetIfBool()) {
++    profile_->GetPrefs()->SetBoolean(
++        prefs::kLumoExtensionNotifyEnabled, *enabled);
++  }
++  ResolveJavascriptCallback(args[0], base::Value(BuildInfo()));
++}
++
+ }  // namespace settings
+diff --git a/chrome/browser/resources/settings/lumo_site_block_page/lumo_site_block_browser_proxy.ts b/chrome/browser/resources/settings/lumo_site_block_page/lumo_site_block_browser_proxy.ts
+index 0000000..0000000 100644
+--- a/chrome/browser/resources/settings/lumo_site_block_page/lumo_site_block_browser_proxy.ts
++++ b/chrome/browser/resources/settings/lumo_site_block_page/lumo_site_block_browser_proxy.ts
+@@ -100,6 +100,8 @@
+   domains: string[];
+   /** True when the last add attempt was rejected as invalid. */
+   error: boolean;
++  /** Extension update notification toggle (patch 0063). */
++  extensionNotifyEnabled: boolean;
+ }
+ 
+ export interface LumoSiteBlockBrowserProxy {
+@@ -100,6 +100,8 @@
+   setLumoSiteBlockEnabled(enabled: boolean): Promise<LumoSiteBlockInfo>;
+   addLumoSiteBlockDomain(domain: string): Promise<LumoSiteBlockInfo>;
+   removeLumoSiteBlockDomain(domain: string): Promise<LumoSiteBlockInfo>;
++  setLumoExtensionNotifyEnabled(
++      enabled: boolean): Promise<LumoSiteBlockInfo>;
+ }
+ 
+ export class LumoSiteBlockBrowserProxyImpl implements
+@@ -100,6 +100,11 @@
+         'removeLumoSiteBlockDomain', domain);
+   }
+ 
++  setLumoExtensionNotifyEnabled(enabled: boolean) {
++    return sendWithPromise<LumoSiteBlockInfo>(
++        'setLumoExtensionNotifyEnabled', enabled);
++  }
++
+   static getInstance(): LumoSiteBlockBrowserProxy {
+     return instance || (instance = new LumoSiteBlockBrowserProxyImpl());
+   }
+diff --git a/chrome/browser/resources/settings/lumo_site_block_page/lumo_site_block_page.ts b/chrome/browser/resources/settings/lumo_site_block_page/lumo_site_block_page.ts
+index 0000000..0000000 100644
+--- a/chrome/browser/resources/settings/lumo_site_block_page/lumo_site_block_page.ts
++++ b/chrome/browser/resources/settings/lumo_site_block_page/lumo_site_block_page.ts
+@@ -100,5 +100,10 @@
+     }).catch(() => {
+       // Never leave the page blank if the info request fails.
+-      this.info_ = {enabled: false, domains: [], error: false};
++      this.info_ = {
++        enabled: false,
++        domains: [],
++        error: false,
++        extensionNotifyEnabled: true,
++      };
+     });
+   }
+diff --git a/chrome/browser/resources/settings/lumo_hub_page/lumo_hub_page.html.ts b/chrome/browser/resources/settings/lumo_hub_page/lumo_hub_page.html.ts
+index 0000000..0000000 100644
+--- a/chrome/browser/resources/settings/lumo_hub_page/lumo_hub_page.html.ts
++++ b/chrome/browser/resources/settings/lumo_hub_page/lumo_hub_page.html.ts
+@@ -100,5 +100,16 @@
+       sub-label="$i18n{lumoHubSiteBlockDesc}"
+       @click="${this.onSiteBlockClick_}">
+   </cr-link-row>
++  <div class="cr-row">
++    <div class="flex cr-padded-text">
++      <div>$i18n{lumoHubExtNotifyLabel}</div>
++      <div class="secondary">$i18n{lumoHubExtNotifyDesc}</div>
++    </div>
++    <cr-toggle id="lumoExtNotifyEnabled"
++        ?checked="${this.extNotifyEnabled_}"
++        @change="${this.onExtNotifyChange_}"
++        aria-label="$i18n{lumoHubExtNotifyLabel}">
++    </cr-toggle>
++  </div>
+ </settings-section><!--_html_template_end_-->`;
+ }
+diff --git a/chrome/browser/resources/settings/lumo_hub_page/lumo_hub_page.ts b/chrome/browser/resources/settings/lumo_hub_page/lumo_hub_page.ts
+index 0000000..0000000 100644
+--- a/chrome/browser/resources/settings/lumo_hub_page/lumo_hub_page.ts
++++ b/chrome/browser/resources/settings/lumo_hub_page/lumo_hub_page.ts
+@@ -100,5 +100,6 @@
+  */
+ 
+-import 'chrome://resources/cr_elements/cr_link_row/cr_link_row.js';
++import 'chrome://resources/cr_elements/cr_link_row/cr_link_row.js';
++import 'chrome://resources/cr_elements/cr_toggle/cr_toggle.js';
+ import '../settings_page/settings_section.js';
+ 
+@@ -100,6 +100,9 @@
+ import {CrLitElement} from 'chrome://resources/lit/v3_0/lit.rollup.js';
+ 
+ import {Router} from '../router.js';
++
++import {LumoSiteBlockBrowserProxyImpl} from
++    '../lumo_site_block_page/lumo_site_block_browser_proxy.js';
+ 
+ import {getCss} from './lumo_hub_page.css.js';
+ import {getHtml} from './lumo_hub_page.html.js';
+@@ -100,7 +100,36 @@
+   }
+ 
+-  override render() {
+-    return getHtml.bind(this)();
+-  }
++  override render() {
++    return getHtml.bind(this)();
++  }
++
++  static override get properties() {
++    return {
++      extNotifyEnabled_: {type: Boolean},
++    };
++  }
++
++  protected accessor extNotifyEnabled_ = true;
++
++  override connectedCallback() {
++    super.connectedCallback();
++    LumoSiteBlockBrowserProxyImpl.getInstance()
++        .getLumoSiteBlockInfo()
++        .then(info => {
++          this.extNotifyEnabled_ = info.extensionNotifyEnabled;
++        })
++        .catch(() => {});
++  }
++
++  protected onExtNotifyChange_(event: Event) {
++    const enabled = (event.target as HTMLInputElement).checked;
++    this.extNotifyEnabled_ = enabled;
++    LumoSiteBlockBrowserProxyImpl.getInstance()
++        .setLumoExtensionNotifyEnabled(enabled)
++        .then(info => {
++          this.extNotifyEnabled_ = info.extensionNotifyEnabled;
++        })
++        .catch(() => {});
++  }
+ 
+   protected onMonitorClick_() {
+diff --git a/chrome/browser/ui/webui/settings/settings_localized_strings_provider.cc b/chrome/browser/ui/webui/settings/settings_localized_strings_provider.cc
+index 0000000..0000000 100644
+--- a/chrome/browser/ui/webui/settings/settings_localized_strings_provider.cc
++++ b/chrome/browser/ui/webui/settings/settings_localized_strings_provider.cc
+@@ -100,6 +100,10 @@
+        IDS_SETTINGS_LUMO_SITE_BLOCK_INVALID},
+       {"lumoSiteBlockEmpty",
+        IDS_SETTINGS_LUMO_SITE_BLOCK_EMPTY},
++      {"lumoHubExtNotifyLabel",
++       IDS_SETTINGS_LUMO_HUB_EXT_NOTIFY_LABEL},
++      {"lumoHubExtNotifyDesc",
++       IDS_SETTINGS_LUMO_HUB_EXT_NOTIFY_DESC},
+       {"lumoMonitorCrashLabel",
+        IDS_SETTINGS_LUMO_MONITOR_CRASH_LABEL},
+       {"lumoMonitorRefresh", IDS_SETTINGS_LUMO_MONITOR_REFRESH},

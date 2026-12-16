@@ -1,0 +1,1180 @@
+diff --git a/chrome/app/settings_strings.grdp b/chrome/app/settings_strings.grdp
+index 0000000..0000000 100644
+--- a/chrome/app/settings_strings.grdp
++++ b/chrome/app/settings_strings.grdp
+@@ -100,6 +100,39 @@
+     <message name="IDS_SETTINGS_LUMO_MONITOR_DEBUG_LOG_LABEL" desc="Label for the debug log tail on the Lumo Monitor settings page (Lumo patch 0022, #57)">
+       デバッグログ（末尾）
+     </message>
++    <message name="IDS_SETTINGS_LUMO_HUB_SITE_BLOCK_LABEL" desc="Label of the site access restriction entry on the Lumo hub settings page (Lumo patch 0062)">
++      サイトアクセス制限
++    </message>
++    <message name="IDS_SETTINGS_LUMO_HUB_SITE_BLOCK_DESC" desc="Description of the site access restriction entry on the Lumo hub settings page (Lumo patch 0062)">
++      指定したドメインのサイトを開けないようにします
++    </message>
++    <message name="IDS_SETTINGS_LUMO_SITE_BLOCK_PAGE_TITLE" desc="Title of the Lumo site access restriction settings page (Lumo patch 0062)">
++      サイトアクセス制限
++    </message>
++    <message name="IDS_SETTINGS_LUMO_SITE_BLOCK_ENABLED_LABEL" desc="Label of the on/off toggle on the Lumo site access restriction settings page (Lumo patch 0062)">
++      サイトアクセス制限を有効にする
++    </message>
++    <message name="IDS_SETTINGS_LUMO_SITE_BLOCK_ENABLED_DESC" desc="Description of the on/off toggle on the Lumo site access restriction settings page (Lumo patch 0062)">
++      下の一覧にあるドメイン（サブドメインを含む）は、ここで解除するまで開けなくなります。変更はすぐに反映されます。
++    </message>
++    <message name="IDS_SETTINGS_LUMO_SITE_BLOCK_ADD_LABEL" desc="Label of the domain input on the Lumo site access restriction settings page (Lumo patch 0062)">
++      ブロックするドメイン
++    </message>
++    <message name="IDS_SETTINGS_LUMO_SITE_BLOCK_ADD_DESC" desc="Description of the domain input on the Lumo site access restriction settings page (Lumo patch 0062)">
++      例: example.com（サブドメインもまとめてブロックされます）
++    </message>
++    <message name="IDS_SETTINGS_LUMO_SITE_BLOCK_ADD_BUTTON" desc="Add button on the Lumo site access restriction settings page (Lumo patch 0062)">
++      追加
++    </message>
++    <message name="IDS_SETTINGS_LUMO_SITE_BLOCK_REMOVE_BUTTON" desc="Remove button on the Lumo site access restriction settings page (Lumo patch 0062)">
++      削除
++    </message>
++    <message name="IDS_SETTINGS_LUMO_SITE_BLOCK_INVALID" desc="Error shown for an invalid domain on the Lumo site access restriction settings page (Lumo patch 0062)">
++      ドメインの形式が正しくありません。example.com のような形で入力してください。
++    </message>
++    <message name="IDS_SETTINGS_LUMO_SITE_BLOCK_EMPTY" desc="Empty-list note on the Lumo site access restriction settings page (Lumo patch 0062)">
++      ブロック中のドメインはありません。
++    </message>
+     <message name="IDS_SETTINGS_LUMO_MONITOR_REFRESH" desc="Refresh button on the Lumo Monitor settings page (Lumo patch 0022)">
+       更新
+     </message>
+diff --git a/chrome/common/pref_names.h b/chrome/common/pref_names.h
+index 0000000..0000000 100644
+--- a/chrome/common/pref_names.h
++++ b/chrome/common/pref_names.h
+@@ -100,6 +100,15 @@
+ // collapsed to its narrow strip.
+ inline constexpr char kLumoSidebarBarCollapsed[] =
+     "lumo.sidebar.bar_collapsed";
++
++// Lumo site access restriction (patch 0062): when enabled, the
++// domains in kLumoSiteBlockDomains (subdomains included) cannot
++// be opened until removed on the Lumo site-block settings page.
++// The domain list ships empty; nothing is blocked by default.
++inline constexpr char kLumoSiteBlockEnabled[] =
++    "lumo.site_block.enabled";
++inline constexpr char kLumoSiteBlockDomains[] =
++    "lumo.site_block.domains";
+ 
+ // Lumo NTP customization (patches 0050-0052, task 38): the whole
+ // new-tab customization as one dictionary pref (JSON-shaped; see
+diff --git a/chrome/browser/ui/browser_ui_prefs.cc b/chrome/browser/ui/browser_ui_prefs.cc
+index 0000000..0000000 100644
+--- a/chrome/browser/ui/browser_ui_prefs.cc
++++ b/chrome/browser/ui/browser_ui_prefs.cc
+@@ -100,6 +100,12 @@
+   // Lumo GitHub extension updater (patch 0048, task 36).
+   registry->RegisterDictionaryPref(prefs::kLumoGithubExtensions);
+   registry->RegisterBooleanPref(prefs::kWebAppCreateOnDesktop, true);
++
++  // Lumo site access restriction (patch 0062): on by default,
++  // but the blocked-domain list ships empty.
++  registry->RegisterBooleanPref(prefs::kLumoSiteBlockEnabled, true);
++  registry->RegisterListPref(prefs::kLumoSiteBlockDomains,
++                             base::ListValue());
+   registry->RegisterBooleanPref(prefs::kWebAppCreateInAppsMenu, true);
+   registry->RegisterBooleanPref(prefs::kWebAppCreateInQuickLaunchBar, true);
+   registry->RegisterBooleanPref(
+diff --git a/chrome/browser/BUILD.gn b/chrome/browser/BUILD.gn
+index 0000000..0000000 100644
+--- a/chrome/browser/BUILD.gn
++++ b/chrome/browser/BUILD.gn
+@@ -100,6 +100,8 @@
+     "lumo/lumo_upgrade_welcome.cc",
+     "lumo/lumo_upgrade_welcome.h",
+     "memory_details.cc",
++    "lumo/lumo_site_block.cc",
++    "lumo/lumo_site_block.h",
+     "net_benchmarking.cc",
+     "platform_util_internal.cc",
+     "process_resource_usage.cc",
+diff --git a/chrome/browser/lumo/lumo_site_block.h b/chrome/browser/lumo/lumo_site_block.h
+new file mode 100644
+index 0000000..0000000
+--- /dev/null
++++ b/chrome/browser/lumo/lumo_site_block.h
+@@ -100,0 +100,83 @@
++// Copyright 2026 seasea1010
++// Use of this source code is governed by a BSD-style license that can be
++// found in the LICENSE file.
++
++#ifndef CHROME_BROWSER_LUMO_LUMO_SITE_BLOCK_H_
++#define CHROME_BROWSER_LUMO_LUMO_SITE_BLOCK_H_
++
++#include <memory>
++#include <optional>
++#include <string>
++#include <string_view>
++#include <vector>
++
++class GURL;
++class Profile;
++
++namespace blink {
++class URLLoaderThrottle;
++}  // namespace blink
++
++namespace content {
++class NavigationThrottle;
++class NavigationThrottleRegistry;
++}  // namespace content
++
++namespace lumo::site_block {
++
++// Site access restriction (Lumo patch 0062): a per-profile list of
++// domains the user has chosen to make unreachable until they remove
++// them again on the Lumo site-block settings page
++// (chrome://settings/lumoSiteBlock). The list ships EMPTY; nothing
++// is blocked until the user adds a domain themselves. Enforcement
++// is two-layered, both driven straight from the profile prefs so a
++// settings change takes effect immediately, with no restart:
++//   * a NavigationThrottle (CreateNavigationThrottle, registered
++//     for every navigation from
++//     ChromeContentBrowserClient::CreateThrottlesForNavigation)
++//     that blocks main-frame and subframe navigations -- address
++//     bar, links, redirects, new tabs, sidebar web panels, any
++//     WebContents -- and shows a block page with no bypass button;
++//   * a URLLoaderThrottle (MaybeCreateUrlLoaderThrottle, added in
++//     ChromeContentBrowserClient::CreateURLLoaderThrottles) that
++//     cancels subresource requests to blocked hosts, so an allowed
++//     page cannot pull scripts, frames' resources, fetch/XHR or
++//     media from a blocked domain either.
++// Known limits: WebSocket connections and DNS prefetch are not
++// URLLoader requests and are not covered; a page already open when
++// a domain is added keeps what it has loaded until it navigates or
++// reloads (new requests from it are still cancelled).
++
++// Normalises what the user typed on the settings page into a bare
++// registrable-style domain ("https://www.Example.com/path" and
++// "*.example.com" both become "www.example.com" / "example.com").
++// Returns nullopt for anything that is not a plausible ASCII domain
++// (IDN names must be entered in punycode, "xn--...").
++std::optional<std::string> NormalizeDomain(std::string_view input);
++
++// Whether |host| is |domain| itself or a subdomain of it. Both are
++// expected lower-case ASCII (GURL::host() already is).
++bool HostMatchesDomain(std::string_view host, std::string_view domain);
++
++// The profile's current blocked domains, normalised and de-duplicated.
++// Empty when the feature is switched off or the list is empty.
++std::vector<std::string> GetBlockedDomains(Profile* profile);
++
++// Whether |url| (http/https) points at a blocked domain for
++// |profile| right now.
++bool IsUrlBlocked(Profile* profile, const GURL& url);
++
++// Navigation throttle for one navigation; always created, decides
++// per navigation from the live prefs.
++std::unique_ptr<content::NavigationThrottle> CreateNavigationThrottle(
++    content::NavigationThrottleRegistry& registry);
++
++// URL loader throttle for one request, or nullptr when nothing is
++// blocked for |profile| (the common case: no per-request cost
++// beyond reading the prefs once per loader creation).
++std::unique_ptr<blink::URLLoaderThrottle> MaybeCreateUrlLoaderThrottle(
++    Profile* profile);
++
++}  // namespace lumo::site_block
++
++#endif  // CHROME_BROWSER_LUMO_LUMO_SITE_BLOCK_H_
+diff --git a/chrome/browser/lumo/lumo_site_block.cc b/chrome/browser/lumo/lumo_site_block.cc
+new file mode 100644
+index 0000000..0000000
+--- /dev/null
++++ b/chrome/browser/lumo/lumo_site_block.cc
+@@ -100,0 +100,264 @@
++// Copyright 2026 seasea1010
++// Use of this source code is governed by a BSD-style license that can be
++// found in the LICENSE file.
++
++#include "chrome/browser/lumo/lumo_site_block.h"
++
++#include <algorithm>
++#include <utility>
++
++#include "base/strings/string_util.h"
++#include "chrome/browser/profiles/profile.h"
++#include "chrome/common/pref_names.h"
++#include "components/prefs/pref_service.h"
++#include "content/public/browser/navigation_handle.h"
++#include "content/public/browser/navigation_throttle.h"
++#include "content/public/browser/navigation_throttle_registry.h"
++#include "content/public/browser/web_contents.h"
++#include "net/base/net_errors.h"
++#include "net/base/redirect_info.h"
++#include "services/network/public/cpp/resource_request.h"
++#include "third_party/blink/public/common/loader/url_loader_throttle.h"
++#include "url/gurl.h"
++
++namespace lumo::site_block {
++
++namespace {
++
++bool IsValidDomainLabel(std::string_view label) {
++  if (label.empty() || label.size() > 63 || label.front() == '-' ||
++      label.back() == '-') {
++    return false;
++  }
++  for (char c : label) {
++    if (!base::IsAsciiAlphaNumeric(c) && c != '-') {
++      return false;
++    }
++  }
++  return true;
++}
++
++std::string EscapeHtml(std::string_view text) {
++  std::string out;
++  for (char c : text) {
++    switch (c) {
++      case '&':
++        out += "&amp;";
++        break;
++      case '<':
++        out += "&lt;";
++        break;
++      case '>':
++        out += "&gt;";
++        break;
++      case '"':
++        out += "&quot;";
++        break;
++      default:
++        out += c;
++    }
++  }
++  return out;
++}
++
++// The block page shown instead of a blocked navigation. Deliberately
++// has no "proceed anyway" affordance: the only way back in is the
++// settings page, which is the whole point of the feature.
++std::string BlockPageHtml(const std::string& host) {
++  return "<!DOCTYPE html><html lang=\"ja\"><head><meta charset=\"utf-8\">"
++         "<title>アクセスが制限されています</title>"
++         "<style>body{font-family:sans-serif;margin:0;display:flex;"
++         "align-items:center;justify-content:center;min-height:100vh;"
++         "background:#202124;color:#e8eaed}"
++         "main{max-width:480px;padding:32px;text-align:center}"
++         "h1{font-size:22px;font-weight:500}"
++         "p{color:#bdc1c6;line-height:1.7}"
++         ".host{color:#e8eaed;font-weight:600}</style></head><body><main>"
++         "<h1>このサイトへのアクセスは制限されています</h1>"
++         "<p><span class=\"host\">" +
++         EscapeHtml(host) +
++         "</span> は、Lumo のサイトアクセス制限で"
++         "ブロックされています。</p>"
++         "<p>開けるようにするには、設定の「Lumo」→"
++         "「サイトアクセス制限」でこのドメインを削除するか、"
++         "制限をオフにしてください。</p>"
++         "</main></body></html>";
++}
++
++bool UrlMatchesDomains(const GURL& url,
++                       const std::vector<std::string>& domains) {
++  if (!url.SchemeIsHTTPOrHTTPS() || !url.has_host()) {
++    return false;
++  }
++  const std::string host = url.host();
++  for (const std::string& domain : domains) {
++    if (HostMatchesDomain(host, domain)) {
++      return true;
++    }
++  }
++  return false;
++}
++
++class SiteBlockNavigationThrottle : public content::NavigationThrottle {
++ public:
++  explicit SiteBlockNavigationThrottle(
++      content::NavigationThrottleRegistry& registry)
++      : content::NavigationThrottle(registry) {}
++
++  ThrottleCheckResult WillStartRequest() override { return Check(); }
++  ThrottleCheckResult WillRedirectRequest() override { return Check(); }
++
++  const char* GetNameForLogging() override {
++    return "LumoSiteBlockNavigationThrottle";
++  }
++
++ private:
++  ThrottleCheckResult Check() {
++    content::WebContents* web_contents =
++        navigation_handle()->GetWebContents();
++    if (!web_contents) {
++      return PROCEED;
++    }
++    Profile* profile =
++        Profile::FromBrowserContext(web_contents->GetBrowserContext());
++    const GURL& url = navigation_handle()->GetURL();
++    if (!profile || !IsUrlBlocked(profile, url)) {
++      return PROCEED;
++    }
++    // BLOCK_REQUEST (not CANCEL) so the frame lands on the block
++    // page instead of silently keeping the previous page, for
++    // subframes as well as the main frame.
++    return {BLOCK_REQUEST, net::ERR_BLOCKED_BY_CLIENT,
++            BlockPageHtml(url.host())};
++  }
++};
++
++class SiteBlockUrlLoaderThrottle : public blink::URLLoaderThrottle {
++ public:
++  explicit SiteBlockUrlLoaderThrottle(std::vector<std::string> domains)
++      : domains_(std::move(domains)) {}
++
++  void WillStartRequest(network::ResourceRequest* request,
++                        bool* defer) override {
++    if (UrlMatchesDomains(request->url, domains_)) {
++      delegate_->CancelWithError(net::ERR_BLOCKED_BY_CLIENT,
++                                 "Lumo site access restriction");
++    }
++  }
++
++  void WillRedirectRequest(
++      net::RedirectInfo* redirect_info,
++      const network::mojom::URLResponseHead& response_head,
++      bool* defer,
++      network::HttpRequestHeadersUpdateParams* headers_update_params)
++      override {
++    if (UrlMatchesDomains(redirect_info->new_url, domains_)) {
++      delegate_->CancelWithError(net::ERR_BLOCKED_BY_CLIENT,
++                                 "Lumo site access restriction");
++    }
++  }
++
++ private:
++  const std::vector<std::string> domains_;
++};
++
++}  // namespace
++
++std::optional<std::string> NormalizeDomain(std::string_view input) {
++  std::string text(base::TrimWhitespaceASCII(input, base::TRIM_ALL));
++  text = base::ToLowerASCII(text);
++  // Accept a pasted URL or wildcard as well as a bare domain.
++  const size_t scheme_end = text.find("://");
++  if (scheme_end != std::string::npos) {
++    text = text.substr(scheme_end + 3);
++  }
++  if (base::StartsWith(text, "*.")) {
++    text = text.substr(2);
++  }
++  const size_t path_start = text.find_first_of("/?#");
++  if (path_start != std::string::npos) {
++    text = text.substr(0, path_start);
++  }
++  const size_t port_start = text.find(':');
++  if (port_start != std::string::npos) {
++    text = text.substr(0, port_start);
++  }
++  if (!text.empty() && text.back() == '.') {
++    text.pop_back();
++  }
++  if (text.empty() || text.size() > 253 ||
++      text.find('.') == std::string::npos) {
++    return std::nullopt;
++  }
++  size_t label_start = 0;
++  while (label_start <= text.size()) {
++    const size_t dot = text.find('.', label_start);
++    const std::string_view label =
++        std::string_view(text).substr(
++            label_start,
++            dot == std::string::npos ? std::string::npos
++                                     : dot - label_start);
++    if (!IsValidDomainLabel(label)) {
++      return std::nullopt;
++    }
++    if (dot == std::string::npos) {
++      break;
++    }
++    label_start = dot + 1;
++  }
++  return text;
++}
++
++bool HostMatchesDomain(std::string_view host, std::string_view domain) {
++  if (host == domain) {
++    return true;
++  }
++  return host.size() > domain.size() &&
++         host.ends_with(domain) &&
++         host[host.size() - domain.size() - 1] == '.';
++}
++
++std::vector<std::string> GetBlockedDomains(Profile* profile) {
++  std::vector<std::string> domains;
++  if (!profile) {
++    return domains;
++  }
++  PrefService* prefs = profile->GetPrefs();
++  if (!prefs->GetBoolean(prefs::kLumoSiteBlockEnabled)) {
++    return domains;
++  }
++  for (const base::Value& entry :
++       prefs->GetList(prefs::kLumoSiteBlockDomains)) {
++    const std::string* raw = entry.GetIfString();
++    if (!raw) {
++      continue;
++    }
++    std::optional<std::string> domain = NormalizeDomain(*raw);
++    if (domain &&
++        std::find(domains.begin(), domains.end(), *domain) ==
++            domains.end()) {
++      domains.push_back(*domain);
++    }
++  }
++  return domains;
++}
++
++bool IsUrlBlocked(Profile* profile, const GURL& url) {
++  return UrlMatchesDomains(url, GetBlockedDomains(profile));
++}
++
++std::unique_ptr<content::NavigationThrottle> CreateNavigationThrottle(
++    content::NavigationThrottleRegistry& registry) {
++  return std::make_unique<SiteBlockNavigationThrottle>(registry);
++}
++
++std::unique_ptr<blink::URLLoaderThrottle> MaybeCreateUrlLoaderThrottle(
++    Profile* profile) {
++  std::vector<std::string> domains = GetBlockedDomains(profile);
++  if (domains.empty()) {
++    return nullptr;
++  }
++  return std::make_unique<SiteBlockUrlLoaderThrottle>(std::move(domains));
++}
++
++}  // namespace lumo::site_block
+diff --git a/chrome/browser/chrome_content_browser_client.cc b/chrome/browser/chrome_content_browser_client.cc
+index 0000000..0000000 100644
+--- a/chrome/browser/chrome_content_browser_client.cc
++++ b/chrome/browser/chrome_content_browser_client.cc
+@@ -100,6 +100,7 @@
+ #include "chrome/browser/language_detection/language_detection_model_service_factory.h"
+ #include "chrome/browser/lifetime/browser_shutdown.h"
+ #include "chrome/browser/loader/keep_alive_request_tracker.h"
++#include "chrome/browser/lumo/lumo_site_block.h"
+ #include "chrome/browser/media/audio_service_util.h"
+ #include "chrome/browser/media/autoplay_policy_status_observer.h"
+ #include "chrome/browser/media/media_engagement_service.h"
+@@ -100,6 +100,11 @@
+ void ChromeContentBrowserClient::CreateThrottlesForNavigation(
+     content::NavigationThrottleRegistry& registry) {
+   CreateAndAddChromeThrottlesForNavigation(registry);
++  // Lumo (patch 0062): site access restriction. Registered for
++  // every navigation (main frame and subframes, any
++  // WebContents); decides from the live profile prefs.
++  registry.AddThrottle(
++      lumo::site_block::CreateNavigationThrottle(registry));
+ }
+ 
+ void ChromeContentBrowserClient::CreateThrottlesForCommitWithoutUrlLoader(
+@@ -100,6 +100,15 @@
+ 
+   ChromeNavigationUIData* chrome_navigation_ui_data =
+       static_cast<ChromeNavigationUIData*>(navigation_ui_data);
++
++  // Lumo (patch 0062): cancel subresource requests to blocked
++  // domains too, not just navigations. Null (no throttle) when
++  // the profile blocks nothing.
++  if (auto site_block_throttle =
++          lumo::site_block::MaybeCreateUrlLoaderThrottle(profile);
++      site_block_throttle) {
++    result.push_back(std::move(site_block_throttle));
++  }
+ 
+ #if BUILDFLAG(SAFE_BROWSING_AVAILABLE)
+   if (auto safe_browsing_throttle = MaybeCreateSafeBrowsingURLLoaderThrottle(
+diff --git a/chrome/browser/resources/settings/BUILD.gn b/chrome/browser/resources/settings/BUILD.gn
+index 0000000..0000000 100644
+--- a/chrome/browser/resources/settings/BUILD.gn
++++ b/chrome/browser/resources/settings/BUILD.gn
+@@ -100,6 +100,9 @@
+     "lumo_monitor_page/lumo_monitor_page.html.ts",
+     "lumo_monitor_page/lumo_monitor_page.ts",
+     "metrics_browser_proxy.ts",
++    "lumo_site_block_page/lumo_site_block_browser_proxy.ts",
++    "lumo_site_block_page/lumo_site_block_page.html.ts",
++    "lumo_site_block_page/lumo_site_block_page.ts",
+     "on_startup_page/on_startup_browser_proxy.ts",
+     "on_startup_page/on_startup_page.html.ts",
+     "on_startup_page/on_startup_page.ts",
+@@ -100,6 +100,7 @@
+     "lumo_hub_page/lumo_hub_page.css",
+     "lumo_monitor_page/lumo_monitor_page.css",
+     "on_startup_page/startup_url_entry.css",
++    "lumo_site_block_page/lumo_site_block_page.css",
+     "on_startup_page/startup_urls_page.css",
+     "people_page/account_page.css",
+     "people_page/google_services_page.css",
+diff --git a/chrome/browser/resources/settings/lumo_site_block_page/lumo_site_block_browser_proxy.ts b/chrome/browser/resources/settings/lumo_site_block_page/lumo_site_block_browser_proxy.ts
+new file mode 100644
+index 0000000..0000000
+--- /dev/null
++++ b/chrome/browser/resources/settings/lumo_site_block_page/lumo_site_block_browser_proxy.ts
+@@ -100,0 +100,62 @@
++// Copyright 2026 seasea1010
++// Use of this source code is governed by a BSD-style license that can be
++// found in the LICENSE file.
++
++import {sendWithPromise} from 'chrome://resources/js/cr.js';
++
++/**
++ * @fileoverview Browser proxy for the Lumo site-block settings page
++ * (Lumo patch 0062).
++ */
++
++/**
++ * State of the site access restriction, mirroring the dictionary
++ * built by settings::LumoSiteBlockHandler.
++ */
++export interface LumoSiteBlockInfo {
++  /** Whether the restriction feature is switched on. */
++  enabled: boolean;
++  /** Blocked domains (subdomains included), sorted. Ships empty. */
++  domains: string[];
++  /** True when the last add attempt was rejected as invalid. */
++  error: boolean;
++}
++
++export interface LumoSiteBlockBrowserProxy {
++  getLumoSiteBlockInfo(): Promise<LumoSiteBlockInfo>;
++  setLumoSiteBlockEnabled(enabled: boolean): Promise<LumoSiteBlockInfo>;
++  addLumoSiteBlockDomain(domain: string): Promise<LumoSiteBlockInfo>;
++  removeLumoSiteBlockDomain(domain: string): Promise<LumoSiteBlockInfo>;
++}
++
++export class LumoSiteBlockBrowserProxyImpl implements
++    LumoSiteBlockBrowserProxy {
++  getLumoSiteBlockInfo() {
++    return sendWithPromise<LumoSiteBlockInfo>('getLumoSiteBlockInfo');
++  }
++
++  setLumoSiteBlockEnabled(enabled: boolean) {
++    return sendWithPromise<LumoSiteBlockInfo>(
++        'setLumoSiteBlockEnabled', enabled);
++  }
++
++  addLumoSiteBlockDomain(domain: string) {
++    return sendWithPromise<LumoSiteBlockInfo>(
++        'addLumoSiteBlockDomain', domain);
++  }
++
++  removeLumoSiteBlockDomain(domain: string) {
++    return sendWithPromise<LumoSiteBlockInfo>(
++        'removeLumoSiteBlockDomain', domain);
++  }
++
++  static getInstance(): LumoSiteBlockBrowserProxy {
++    return instance || (instance = new LumoSiteBlockBrowserProxyImpl());
++  }
++
++  static setInstance(obj: LumoSiteBlockBrowserProxy) {
++    instance = obj;
++  }
++}
++
++let instance: LumoSiteBlockBrowserProxy|null = null;
+diff --git a/chrome/browser/resources/settings/lumo_site_block_page/lumo_site_block_page.html.ts b/chrome/browser/resources/settings/lumo_site_block_page/lumo_site_block_page.html.ts
+new file mode 100644
+index 0000000..0000000
+--- /dev/null
++++ b/chrome/browser/resources/settings/lumo_site_block_page/lumo_site_block_page.html.ts
+@@ -100,0 +100,53 @@
++// Copyright 2026 seasea1010
++// Use of this source code is governed by a BSD-style license that can be
++// found in the LICENSE file.
++
++import {html} from '//resources/lit/v3_0/lit.rollup.js';
++
++import type {SettingsLumoSiteBlockPageElement} from
++    './lumo_site_block_page.js';
++
++export function getHtml(this: SettingsLumoSiteBlockPageElement) {
++  return html`<!--_html_template_start_-->
++<settings-section page-title="$i18n{lumoSiteBlockPageTitle}">
++  <div class="cr-row first">
++    <div class="flex cr-padded-text">
++      <div>$i18n{lumoSiteBlockEnabledLabel}</div>
++      <div class="secondary">$i18n{lumoSiteBlockEnabledDesc}</div>
++    </div>
++    <cr-toggle id="lumoSiteBlockEnabled"
++        ?checked="${this.info_?.enabled ?? false}"
++        @change="${this.onEnabledChange_}"
++        aria-label="$i18n{lumoSiteBlockEnabledLabel}">
++    </cr-toggle>
++  </div>
++  <div class="cr-row">
++    <div class="flex cr-padded-text">
++      <div>$i18n{lumoSiteBlockAddLabel}</div>
++      <div class="secondary">$i18n{lumoSiteBlockAddDesc}</div>
++    </div>
++    <input id="lumoSiteBlockDomainInput" type="text"
++        placeholder="example.com" spellcheck="false"
++        aria-label="$i18n{lumoSiteBlockAddLabel}"
++        @keydown="${this.onDomainKeydown_}">
++    <cr-button id="lumoSiteBlockAdd" @click="${this.onAddClick_}">
++      $i18n{lumoSiteBlockAddButton}
++    </cr-button>
++  </div>
++  ${this.info_?.error ? html`
++  <div class="cr-row">
++    <div class="secondary">$i18n{lumoSiteBlockInvalid}</div>
++  </div>` : ''}
++  ${this.info_ && this.info_.domains.length === 0 ? html`
++  <div class="cr-row">
++    <div class="secondary">$i18n{lumoSiteBlockEmpty}</div>
++  </div>` : ''}
++  ${(this.info_?.domains ?? []).map(domain => html`
++  <div class="cr-row">
++    <div class="flex cr-padded-text">${domain}</div>
++    <cr-button data-domain="${domain}" @click="${this.onRemoveClick_}">
++      $i18n{lumoSiteBlockRemoveButton}
++    </cr-button>
++  </div>`)}
++</settings-section><!--_html_template_end_-->`;
++}
+diff --git a/chrome/browser/resources/settings/lumo_site_block_page/lumo_site_block_page.ts b/chrome/browser/resources/settings/lumo_site_block_page/lumo_site_block_page.ts
+new file mode 100644
+index 0000000..0000000
+--- /dev/null
++++ b/chrome/browser/resources/settings/lumo_site_block_page/lumo_site_block_page.ts
+@@ -100,0 +100,114 @@
++// Copyright 2026 seasea1010
++// Use of this source code is governed by a BSD-style license that can be
++// found in the LICENSE file.
++
++/**
++ * @fileoverview 'settings-lumo-site-block-page' is the Lumo site
++ * access restriction settings page (Lumo patch 0062), reached from
++ * the Lumo hub page. Domains added here (subdomains included)
++ * cannot be opened at all -- navigation lands on a block page with
++ * no bypass -- until they are removed here or the restriction is
++ * switched off. The list ships empty; nothing is blocked until the
++ * user adds a domain. State lives in profile prefs via
++ * settings::LumoSiteBlockHandler and is enforced live, so changes
++ * apply immediately with no restart.
++ */
++
++import 'chrome://resources/cr_elements/cr_button/cr_button.js';
++import 'chrome://resources/cr_elements/cr_toggle/cr_toggle.js';
++import '../settings_page/settings_section.js';
++
++import {I18nMixinLit} from 'chrome://resources/cr_elements/i18n_mixin_lit.js';
++import {CrLitElement} from 'chrome://resources/lit/v3_0/lit.rollup.js';
++
++import {getCss} from './lumo_site_block_page.css.js';
++import {getHtml} from './lumo_site_block_page.html.js';
++import type {LumoSiteBlockInfo} from './lumo_site_block_browser_proxy.js';
++import {LumoSiteBlockBrowserProxyImpl} from
++    './lumo_site_block_browser_proxy.js';
++
++const SettingsLumoSiteBlockPageElementBase = I18nMixinLit(CrLitElement);
++
++export class SettingsLumoSiteBlockPageElement extends
++    SettingsLumoSiteBlockPageElementBase {
++  static get is() {
++    return 'settings-lumo-site-block-page';
++  }
++
++  static override get styles() {
++    return getCss();
++  }
++
++  override render() {
++    return getHtml.bind(this)();
++  }
++
++  static override get properties() {
++    return {
++      info_: {type: Object},
++    };
++  }
++
++  protected accessor info_: LumoSiteBlockInfo|null = null;
++
++  private browserProxy_ = LumoSiteBlockBrowserProxyImpl.getInstance();
++
++  override connectedCallback() {
++    super.connectedCallback();
++    this.browserProxy_.getLumoSiteBlockInfo().then(info => {
++      this.info_ = info;
++    }).catch(() => {
++      // Never leave the page blank if the info request fails.
++      this.info_ = {enabled: false, domains: [], error: false};
++    });
++  }
++
++  protected onEnabledChange_(event: Event) {
++    const enabled = (event.target as HTMLInputElement).checked;
++    this.browserProxy_.setLumoSiteBlockEnabled(enabled).then(info => {
++      this.info_ = info;
++    });
++  }
++
++  protected onDomainKeydown_(event: KeyboardEvent) {
++    if (event.key === 'Enter') {
++      this.onAddClick_();
++    }
++  }
++
++  protected onAddClick_() {
++    const input = this.shadowRoot?.querySelector<HTMLInputElement>(
++        '#lumoSiteBlockDomainInput');
++    const domain = input?.value.trim() ?? '';
++    if (!domain) {
++      return;
++    }
++    this.browserProxy_.addLumoSiteBlockDomain(domain).then(info => {
++      this.info_ = info;
++      if (!info.error && input) {
++        input.value = '';
++      }
++    });
++  }
++
++  protected onRemoveClick_(event: Event) {
++    const domain =
++        (event.currentTarget as HTMLElement).dataset['domain'] ?? '';
++    if (!domain) {
++      return;
++    }
++    this.browserProxy_.removeLumoSiteBlockDomain(domain).then(info => {
++      this.info_ = info;
++    });
++  }
++}
++
++declare global {
++  interface HTMLElementTagNameMap {
++    'settings-lumo-site-block-page': SettingsLumoSiteBlockPageElement;
++  }
++}
++
++customElements.define(
++    SettingsLumoSiteBlockPageElement.is,
++    SettingsLumoSiteBlockPageElement);
+diff --git a/chrome/browser/resources/settings/lumo_site_block_page/lumo_site_block_page.css b/chrome/browser/resources/settings/lumo_site_block_page/lumo_site_block_page.css
+new file mode 100644
+index 0000000..0000000
+--- /dev/null
++++ b/chrome/browser/resources/settings/lumo_site_block_page/lumo_site_block_page.css
+@@ -100,0 +100,22 @@
++/* Copyright 2026 seasea1010
++ * Use of this source code is governed by a BSD-style license that can be
++ * found in the LICENSE file. */
++
++/* #css_wrapper_metadata_start
++ * #type=style-lit
++ * #import=chrome://resources/cr_elements/cr_shared_style_lit.css.js
++ * #import=chrome://resources/cr_elements/cr_shared_vars.css.js
++ * #import=../settings_shared_lit.css.js
++ * #include=cr-shared-style-lit settings-shared-lit
++ * #css_wrapper_metadata_end */
++
++#lumoSiteBlockDomainInput {
++  background: var(--cr-input-background-color, transparent);
++  border: 1px solid var(--cr-separator-color);
++  border-radius: 4px;
++  color: inherit;
++  font: inherit;
++  margin-inline-end: 8px;
++  min-width: 180px;
++  padding: 6px 8px;
++}
+diff --git a/chrome/browser/resources/settings/lumo_hub_page/lumo_hub_page.html.ts b/chrome/browser/resources/settings/lumo_hub_page/lumo_hub_page.html.ts
+index 0000000..0000000 100644
+--- a/chrome/browser/resources/settings/lumo_hub_page/lumo_hub_page.html.ts
++++ b/chrome/browser/resources/settings/lumo_hub_page/lumo_hub_page.html.ts
+@@ -100,5 +100,9 @@
+       sub-label="$i18n{lumoHubFontDesc}"
+       @click="${this.onFontClick_}">
+   </cr-link-row>
++  <cr-link-row label="$i18n{lumoHubSiteBlockLabel}"
++      sub-label="$i18n{lumoHubSiteBlockDesc}"
++      @click="${this.onSiteBlockClick_}">
++  </cr-link-row>
+ </settings-section><!--_html_template_end_-->`;
+ }
+diff --git a/chrome/browser/resources/settings/lumo_hub_page/lumo_hub_page.ts b/chrome/browser/resources/settings/lumo_hub_page/lumo_hub_page.ts
+index 0000000..0000000 100644
+--- a/chrome/browser/resources/settings/lumo_hub_page/lumo_hub_page.ts
++++ b/chrome/browser/resources/settings/lumo_hub_page/lumo_hub_page.ts
+@@ -100,6 +100,11 @@
+     Router.getInstance().navigateTo(
+         Router.getInstance().getRoutes().LUMO_FONT);
+   }
++
++  protected onSiteBlockClick_() {
++    Router.getInstance().navigateTo(
++        Router.getInstance().getRoutes().LUMO_SITE_BLOCK);
++  }
+ }
+ 
+ declare global {
+diff --git a/chrome/browser/resources/settings/route.ts b/chrome/browser/resources/settings/route.ts
+index 0000000..0000000 100644
+--- a/chrome/browser/resources/settings/route.ts
++++ b/chrome/browser/resources/settings/route.ts
+@@ -100,6 +100,12 @@
+   if (!loadTimeData.getBoolean('searchSettingsUpdate')) {
+     r.SEARCH_ENGINES = r.SEARCH.createChild('/searchEngines');
+   }
++
++  // Lumo site access restriction page (Lumo patch 0062): a BASIC
++  // section like the Monitor/font pages, reached from the hub.
++  r.LUMO_SITE_BLOCK = r.BASIC.createSection(
++      '/lumoSiteBlock', 'lumoSiteBlock',
++      loadTimeData.getString('lumoSiteBlockPageTitle'));
+ 
+   const visibility = pageVisibility || {};
+ 
+diff --git a/chrome/browser/resources/settings/router.ts b/chrome/browser/resources/settings/router.ts
+index 0000000..0000000 100644
+--- a/chrome/browser/resources/settings/router.ts
++++ b/chrome/browser/resources/settings/router.ts
+@@ -100,6 +100,7 @@
+   LUMO_FONT: Route;
+   LUMO_MONITOR: Route;
+   MANAGE_PROFILE: Route;
++  LUMO_SITE_BLOCK: Route;
+   OFFER_WRITING_HELP: Route;
+   ON_STARTUP: Route;
+   PASSKEYS: Route;
+diff --git a/chrome/browser/resources/settings/settings.ts b/chrome/browser/resources/settings/settings.ts
+index 0000000..0000000 100644
+--- a/chrome/browser/resources/settings/settings.ts
++++ b/chrome/browser/resources/settings/settings.ts
+@@ -100,6 +100,9 @@
+ export {SettingsLumoMonitorPageElement} from './lumo_monitor_page/lumo_monitor_page.js';
+ export {LumoMonitorBrowserProxyImpl} from './lumo_monitor_page/lumo_monitor_browser_proxy.js';
+ export type {LumoMonitorInfo, LumoMonitorBrowserProxy} from './lumo_monitor_page/lumo_monitor_browser_proxy.js';
++export {SettingsLumoSiteBlockPageElement} from './lumo_site_block_page/lumo_site_block_page.js';
++export {LumoSiteBlockBrowserProxyImpl} from './lumo_site_block_page/lumo_site_block_browser_proxy.js';
++export type {LumoSiteBlockInfo, LumoSiteBlockBrowserProxy} from './lumo_site_block_page/lumo_site_block_browser_proxy.js';
+ export {ControlledRadioButtonElement} from './controls/controlled_radio_button.js';
+ export {SettingsDropdownMenuElement} from './controls/settings_dropdown_menu.js';
+ export {SettingsRadioGroupElement} from './controls/settings_radio_group.js';
+diff --git a/chrome/browser/resources/settings/settings_main/settings_main.ts b/chrome/browser/resources/settings/settings_main/settings_main.ts
+index 0000000..0000000 100644
+--- a/chrome/browser/resources/settings/settings_main/settings_main.ts
++++ b/chrome/browser/resources/settings/settings_main/settings_main.ts
+@@ -100,6 +100,7 @@
+ import '../lumo_hub_page/lumo_hub_page.js';
+ import '../lumo_monitor_page/lumo_monitor_page.js';
+ import '../on_startup_page/on_startup_page.js';
++import '../lumo_site_block_page/lumo_site_block_page.js';
+ import '../people_page/people_page_index.js';
+ import '../performance_page/performance_page_index.js';
+ import '../privacy_page/privacy_page_index.js';
+diff --git a/chrome/browser/resources/settings/settings_main/settings_main.html b/chrome/browser/resources/settings/settings_main/settings_main.html
+index 0000000..0000000 100644
+--- a/chrome/browser/resources/settings/settings_main/settings_main.html
++++ b/chrome/browser/resources/settings/settings_main/settings_main.html
+@@ -100,6 +100,15 @@
+     </template>
+   </div>
+ 
++  <div slot="view" id="lumoSiteBlock">
++    <template is="dom-if" if="[[renderPlugin_(
++        routes_.LUMO_SITE_BLOCK, lastRoute_, inSearchMode_)]]">
++      <settings-lumo-site-block-page role="main"
++          class="cr-centered-card-container">
++      </settings-lumo-site-block-page>
++    </template>
++  </div>
++
+   <div slot="view" id="lumo">
+     <template is="dom-if" if="[[renderPlugin_(
+         routes_.LUMO, lastRoute_, inSearchMode_)]]">
+diff --git a/chrome/browser/ui/webui/settings/BUILD.gn b/chrome/browser/ui/webui/settings/BUILD.gn
+index 0000000..0000000 100644
+--- a/chrome/browser/ui/webui/settings/BUILD.gn
++++ b/chrome/browser/ui/webui/settings/BUILD.gn
+@@ -100,6 +100,7 @@
+     "lumo_font_handler.h",
+     "lumo_monitor_handler.h",
+     "metrics_reporting_handler.h",
++    "lumo_site_block_handler.h",
+     "omnibox_everywhere_settings_handler.h",
+     "on_startup_handler.h",
+     "password_manager_handler.h",
+@@ -100,6 +100,7 @@
+     "lumo_font_handler.cc",
+     "lumo_monitor_handler.cc",
+     "metrics_reporting_handler.cc",
++    "lumo_site_block_handler.cc",
+     "omnibox_everywhere_settings_handler.cc",
+     "on_startup_handler.cc",
+     "password_manager_handler.cc",
+diff --git a/chrome/browser/ui/webui/settings/lumo_site_block_handler.h b/chrome/browser/ui/webui/settings/lumo_site_block_handler.h
+new file mode 100644
+index 0000000..0000000
+--- /dev/null
++++ b/chrome/browser/ui/webui/settings/lumo_site_block_handler.h
+@@ -100,0 +100,53 @@
++// Copyright 2026 seasea1010
++// Use of this source code is governed by a BSD-style license that can be
++// found in the LICENSE file.
++
++#ifndef CHROME_BROWSER_UI_WEBUI_SETTINGS_LUMO_SITE_BLOCK_HANDLER_H_
++#define CHROME_BROWSER_UI_WEBUI_SETTINGS_LUMO_SITE_BLOCK_HANDLER_H_
++
++#include "base/memory/raw_ptr.h"
++#include "base/values.h"
++#include "chrome/browser/ui/webui/settings/settings_page_ui_handler.h"
++
++class Profile;
++
++namespace settings {
++
++// WebUI message handler for the Lumo site-block settings page
++// (chrome://settings/lumoSiteBlock, Lumo patch 0062). Serves:
++//   "getLumoSiteBlockInfo"    - enabled flag + blocked domains;
++//   "setLumoSiteBlockEnabled" - the feature on/off toggle;
++//   "addLumoSiteBlockDomain"  - validates/normalises and stores a
++//                               domain (invalid input is ignored
++//                               and reported back via "error");
++//   "removeLumoSiteBlockDomain" - drops one domain.
++// Everything is stored in profile prefs and read live by the
++// enforcement code, so changes apply immediately.
++class LumoSiteBlockHandler : public SettingsPageUIHandler {
++ public:
++  explicit LumoSiteBlockHandler(Profile* profile);
++
++  LumoSiteBlockHandler(const LumoSiteBlockHandler&) = delete;
++  LumoSiteBlockHandler& operator=(const LumoSiteBlockHandler&) = delete;
++
++  ~LumoSiteBlockHandler() override;
++
++  // SettingsPageUIHandler:
++  void RegisterMessages() override;
++  void OnJavascriptAllowed() override;
++  void OnJavascriptDisallowed() override;
++
++ private:
++  base::DictValue BuildInfo(bool error = false);
++
++  void HandleGetInfo(const base::ListValue& args);
++  void HandleSetEnabled(const base::ListValue& args);
++  void HandleAddDomain(const base::ListValue& args);
++  void HandleRemoveDomain(const base::ListValue& args);
++
++  const raw_ptr<Profile> profile_;
++};
++
++}  // namespace settings
++
++#endif  // CHROME_BROWSER_UI_WEBUI_SETTINGS_LUMO_SITE_BLOCK_HANDLER_H_
+diff --git a/chrome/browser/ui/webui/settings/lumo_site_block_handler.cc b/chrome/browser/ui/webui/settings/lumo_site_block_handler.cc
+new file mode 100644
+index 0000000..0000000
+--- /dev/null
++++ b/chrome/browser/ui/webui/settings/lumo_site_block_handler.cc
+@@ -100,0 +100,145 @@
++// Copyright 2026 seasea1010
++// Use of this source code is governed by a BSD-style license that can be
++// found in the LICENSE file.
++
++#include "chrome/browser/ui/webui/settings/lumo_site_block_handler.h"
++
++#include <algorithm>
++#include <optional>
++#include <string>
++#include <utility>
++#include <vector>
++
++#include "base/check.h"
++#include "base/functional/bind.h"
++#include "chrome/browser/lumo/lumo_site_block.h"
++#include "chrome/browser/profiles/profile.h"
++#include "chrome/common/pref_names.h"
++#include "components/prefs/pref_service.h"
++
++namespace settings {
++
++namespace {
++
++std::vector<std::string> StoredDomains(Profile* profile) {
++  std::vector<std::string> domains;
++  for (const base::Value& entry :
++       profile->GetPrefs()->GetList(prefs::kLumoSiteBlockDomains)) {
++    if (const std::string* raw = entry.GetIfString()) {
++      if (std::optional<std::string> domain =
++              lumo::site_block::NormalizeDomain(*raw)) {
++        if (std::find(domains.begin(), domains.end(), *domain) ==
++            domains.end()) {
++          domains.push_back(*domain);
++        }
++      }
++    }
++  }
++  return domains;
++}
++
++void StoreDomains(Profile* profile,
++                  const std::vector<std::string>& domains) {
++  base::ListValue list;
++  for (const std::string& domain : domains) {
++    list.Append(domain);
++  }
++  profile->GetPrefs()->SetList(prefs::kLumoSiteBlockDomains,
++                               std::move(list));
++}
++
++}  // namespace
++
++LumoSiteBlockHandler::LumoSiteBlockHandler(Profile* profile)
++    : profile_(profile) {}
++
++LumoSiteBlockHandler::~LumoSiteBlockHandler() = default;
++
++void LumoSiteBlockHandler::RegisterMessages() {
++  web_ui()->RegisterMessageCallback(
++      "getLumoSiteBlockInfo",
++      base::BindRepeating(&LumoSiteBlockHandler::HandleGetInfo,
++                          base::Unretained(this)));
++  web_ui()->RegisterMessageCallback(
++      "setLumoSiteBlockEnabled",
++      base::BindRepeating(&LumoSiteBlockHandler::HandleSetEnabled,
++                          base::Unretained(this)));
++  web_ui()->RegisterMessageCallback(
++      "addLumoSiteBlockDomain",
++      base::BindRepeating(&LumoSiteBlockHandler::HandleAddDomain,
++                          base::Unretained(this)));
++  web_ui()->RegisterMessageCallback(
++      "removeLumoSiteBlockDomain",
++      base::BindRepeating(&LumoSiteBlockHandler::HandleRemoveDomain,
++                          base::Unretained(this)));
++}
++
++void LumoSiteBlockHandler::OnJavascriptAllowed() {}
++
++void LumoSiteBlockHandler::OnJavascriptDisallowed() {}
++
++base::DictValue LumoSiteBlockHandler::BuildInfo(bool error) {
++  base::DictValue info;
++  info.Set("enabled", profile_->GetPrefs()->GetBoolean(
++                          prefs::kLumoSiteBlockEnabled));
++  base::ListValue domains;
++  for (const std::string& domain : StoredDomains(profile_)) {
++    domains.Append(domain);
++  }
++  info.Set("domains", std::move(domains));
++  info.Set("error", error);
++  return info;
++}
++
++void LumoSiteBlockHandler::HandleGetInfo(const base::ListValue& args) {
++  AllowJavascript();
++  CHECK_EQ(1U, args.size());
++  ResolveJavascriptCallback(args[0], base::Value(BuildInfo()));
++}
++
++void LumoSiteBlockHandler::HandleSetEnabled(
++    const base::ListValue& args) {
++  AllowJavascript();
++  CHECK_EQ(2U, args.size());
++  if (std::optional<bool> enabled = args[1].GetIfBool()) {
++    profile_->GetPrefs()->SetBoolean(prefs::kLumoSiteBlockEnabled,
++                                     *enabled);
++  }
++  ResolveJavascriptCallback(args[0], base::Value(BuildInfo()));
++}
++
++void LumoSiteBlockHandler::HandleAddDomain(
++    const base::ListValue& args) {
++  AllowJavascript();
++  CHECK_EQ(2U, args.size());
++  bool error = true;
++  if (const std::string* raw = args[1].GetIfString()) {
++    if (std::optional<std::string> domain =
++            lumo::site_block::NormalizeDomain(*raw)) {
++      std::vector<std::string> domains = StoredDomains(profile_);
++      if (std::find(domains.begin(), domains.end(), *domain) ==
++          domains.end()) {
++        domains.push_back(*domain);
++        std::sort(domains.begin(), domains.end());
++        StoreDomains(profile_, domains);
++      }
++      error = false;
++    }
++  }
++  ResolveJavascriptCallback(args[0], base::Value(BuildInfo(error)));
++}
++
++void LumoSiteBlockHandler::HandleRemoveDomain(
++    const base::ListValue& args) {
++  AllowJavascript();
++  CHECK_EQ(2U, args.size());
++  if (const std::string* raw = args[1].GetIfString()) {
++    std::vector<std::string> domains = StoredDomains(profile_);
++    domains.erase(std::remove(domains.begin(), domains.end(), *raw),
++                  domains.end());
++    StoreDomains(profile_, domains);
++  }
++  ResolveJavascriptCallback(args[0], base::Value(BuildInfo()));
++}
++
++}  // namespace settings
+diff --git a/chrome/browser/ui/webui/settings/settings_ui.cc b/chrome/browser/ui/webui/settings/settings_ui.cc
+index 0000000..0000000 100644
+--- a/chrome/browser/ui/webui/settings/settings_ui.cc
++++ b/chrome/browser/ui/webui/settings/settings_ui.cc
+@@ -100,6 +100,7 @@
+ #include "chrome/browser/ui/webui/settings/lumo_font_handler.h"
+ #include "chrome/browser/ui/webui/settings/lumo_monitor_handler.h"
+ #include "chrome/browser/ui/webui/settings/accessibility_main_handler.h"
++#include "chrome/browser/ui/webui/settings/lumo_site_block_handler.h"
+ #include "chrome/browser/ui/webui/settings/appearance_handler.h"
+ #include "chrome/browser/ui/webui/settings/browser_lifetime_handler.h"
+ #include "chrome/browser/ui/webui/settings/dictation_handler.h"
+@@ -100,6 +100,9 @@
+   AddSettingsPageUIHandler(
+       std::make_unique<LumoMonitorHandler>(profile));
+   AddSettingsPageUIHandler(std::make_unique<ResetSettingsHandler>(profile));
++  // Lumo: site access restriction page handler (Lumo patch 0062).
++  AddSettingsPageUIHandler(
++      std::make_unique<LumoSiteBlockHandler>(profile));
+ 
+   // Add a handler to provide pluralized strings.
+   auto plural_string_handler = std::make_unique<PluralStringHandler>();
+diff --git a/chrome/browser/ui/webui/settings/settings_localized_strings_provider.cc b/chrome/browser/ui/webui/settings/settings_localized_strings_provider.cc
+index 0000000..0000000 100644
+--- a/chrome/browser/ui/webui/settings/settings_localized_strings_provider.cc
++++ b/chrome/browser/ui/webui/settings/settings_localized_strings_provider.cc
+@@ -100,6 +100,28 @@
+        IDS_SETTINGS_LUMO_MONITOR_MILESTONE_LABEL},
+       {"lumoMonitorDebugLogLabel",
+        IDS_SETTINGS_LUMO_MONITOR_DEBUG_LOG_LABEL},
++      {"lumoHubSiteBlockLabel",
++       IDS_SETTINGS_LUMO_HUB_SITE_BLOCK_LABEL},
++      {"lumoHubSiteBlockDesc",
++       IDS_SETTINGS_LUMO_HUB_SITE_BLOCK_DESC},
++      {"lumoSiteBlockPageTitle",
++       IDS_SETTINGS_LUMO_SITE_BLOCK_PAGE_TITLE},
++      {"lumoSiteBlockEnabledLabel",
++       IDS_SETTINGS_LUMO_SITE_BLOCK_ENABLED_LABEL},
++      {"lumoSiteBlockEnabledDesc",
++       IDS_SETTINGS_LUMO_SITE_BLOCK_ENABLED_DESC},
++      {"lumoSiteBlockAddLabel",
++       IDS_SETTINGS_LUMO_SITE_BLOCK_ADD_LABEL},
++      {"lumoSiteBlockAddDesc",
++       IDS_SETTINGS_LUMO_SITE_BLOCK_ADD_DESC},
++      {"lumoSiteBlockAddButton",
++       IDS_SETTINGS_LUMO_SITE_BLOCK_ADD_BUTTON},
++      {"lumoSiteBlockRemoveButton",
++       IDS_SETTINGS_LUMO_SITE_BLOCK_REMOVE_BUTTON},
++      {"lumoSiteBlockInvalid",
++       IDS_SETTINGS_LUMO_SITE_BLOCK_INVALID},
++      {"lumoSiteBlockEmpty",
++       IDS_SETTINGS_LUMO_SITE_BLOCK_EMPTY},
+       {"lumoMonitorCrashLabel",
+        IDS_SETTINGS_LUMO_MONITOR_CRASH_LABEL},
+       {"lumoMonitorRefresh", IDS_SETTINGS_LUMO_MONITOR_REFRESH},
