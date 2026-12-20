@@ -2406,14 +2406,18 @@ def lumo_string_replacements(chromium_src):
 
 
 # ---------------------------------------------------------------------------
-# Systematic Thorium -> Lumo brand pass (build #24, task 19).
+# Systematic Thorium/Chromium -> Lumo brand pass (#24, task 19;
+# Chromium slot added 2026-12-20).
 #
 # The 2026-11-19 full audit of the branded tree
 # (goals/cef-chromium/files/lumo-thorium-strings-audit.md) found
 # ~945 desktop GRD/GRDP messages whose bodies still name Thorium:
 # Thorium's GRD rebase writes the product name literally into
 # message bodies, so the targeted replacements above can never
-# keep up. This pass replaces the word "Thorium" with "Lumo" in
+# keep up. Files the rebase never touched keep the upstream
+# product-name slot word "Chromium" instead (password-manager
+# UI, search-engine choice). This pass replaces the words
+# "Thorium" and "Chromium" with "Lumo" in
 # the TEXT of every desktop message that actually ships in the
 # Windows build, and re-keys the Japanese translations to the
 # new grit ids (a body edit moves the fingerprint the runtime
@@ -2468,6 +2472,11 @@ LUMO_SYSTEMATIC_GRD_FILES = (
     "chrome/app/chromium_strings.grd",
     "chrome/app/extensions_strings.grdp",
     "chrome/app/generated_resources.grd",
+    # Part of generated_resources.grd; Thorium's GRD rebase does
+    # not touch it, so its product-name slot still says Chromium
+    # (6 Windows messages, e.g. "Chromium needs help changing
+    # your password").
+    "chrome/app/password_manager_ui_strings.grdp",
     "chrome/app/settings_chromium_strings.grdp",
     "chrome/app/settings_strings.grdp",
     "chrome/app/shared_settings_strings.grdp",
@@ -2480,7 +2489,12 @@ LUMO_SYSTEMATIC_GRD_FILES = (
     "components/management_strings.grdp",
     "components/new_or_sad_tab_strings.grdp",
     "components/page_info_strings.grdp",
+    # Parts of components_strings.grd; same Chromium-slot
+    # remainder as password_manager_ui above (password leak
+    # help text, search-engine choice dialog).
+    "components/password_manager_strings.grdp",
     "components/reset_password_strings.grdp",
+    "components/search_engine_choice_strings.grdp",
     "components/security_interstitials_strings.grdp",
     "components/ssl_errors_strings.grdp",
     "components/version_ui_strings.grdp",
@@ -2546,6 +2560,28 @@ LUMO_SYSTEMATIC_NAME_EXCLUDES = frozenset({
 
 _THORIUM_WORD_RE = re.compile(
     r"(?<![A-Za-z0-9])Thorium(?![A-Za-z0-9])")
+# The product-name slot in files Thorium's GRD rebase never
+# touched still says "Chromium" (where a Google Chrome build
+# would say "Chrome"); that slot is Lumo. Attribution mentions
+# of the real project are NOT the product slot and stay:
+# "The Chromium Authors", "the Chromium open source project"
+# (and its ja form), "Chromium プロジェクト", and the decided
+# "Based on Thorium and Chromium" credit.
+_CHROMIUM_WORD_RE = re.compile(
+    r"(?<![A-Za-z0-9])"
+    r"(?<!Based on Thorium and )"
+    r"Chromium(?![A-Za-z0-9])"
+    # A link placeholder may sit between the word and its
+    # attribution tail ("Chromium</ph> open source project",
+    # ja "Chromium<ph .../> オープンソース"), so allow one
+    # tag in between.
+    r"(?!(?:<[^>]*>)?\s*(?:Authors|open source|"
+    r"オープンソース|プロジェクト|project))")
+
+
+def _has_replaceable_brand_word(text):
+    return bool(_THORIUM_WORD_RE.search(text)
+                or _CHROMIUM_WORD_RE.search(text))
 _GRD_MESSAGE_NAME_RE = re.compile(r'\bname\s*=\s*"([^"]+)"')
 
 
@@ -2687,10 +2723,24 @@ def _grd_message_spans(text, desc):
     return spans
 
 
-def _replace_thorium_word_outside_ph(raw, desc):
-    """Replace the word Thorium -> Lumo in the text segments of
-    a raw message/translation body, leaving <ph>...</ph> element
-    spans byte-identical. Returns (new_raw, replacements)."""
+def _chromium_is_attribution(raw):
+    """True when the body's Chromium is the open-source-project
+    attribution (IDS_VERSION_UI_LICENSE and its ja form). The
+    word sits alone between link placeholders there, so the
+    per-segment regex cannot see the "open source" tail; the
+    whole-body check can."""
+    return "Chromium" in raw and (
+        "open source project" in raw
+        or "オープンソース" in raw)
+
+
+def _replace_thorium_word_outside_ph(raw, desc,
+                                     protect_chromium=False):
+    """Replace the words Thorium/Chromium -> Lumo in the text
+    segments of a raw message/translation body, leaving
+    <ph>...</ph> element spans byte-identical. Chromium
+    attribution mentions are protected by _CHROMIUM_WORD_RE.
+    Returns (new_raw, replacements)."""
     out = []
     count = 0
     i = 0
@@ -2698,11 +2748,17 @@ def _replace_thorium_word_outside_ph(raw, desc):
         match = re.search(r"<ph(?=[\s/>])", raw[i:])
         if not match:
             seg, k = _THORIUM_WORD_RE.subn("Lumo", raw[i:])
+            if not protect_chromium:
+                seg, k2 = _CHROMIUM_WORD_RE.subn("Lumo", seg)
+                k += k2
             out.append(seg)
             count += k
             break
         start = i + match.start()
         seg, k = _THORIUM_WORD_RE.subn("Lumo", raw[i:start])
+        if not protect_chromium:
+            seg, k2 = _CHROMIUM_WORD_RE.subn("Lumo", seg)
+            k += k2
         out.append(seg)
         count += k
         tag_end = _xml_tag_end(raw, start, desc)
@@ -2840,7 +2896,14 @@ def lumo_systematic_brand_pass(chromium_src):
                     f"maps to two different messages ({rel}: "
                     f"{name}); refusing to continue.")
             nodes = _grd_text_nodes(elem)
-            if not any(_THORIUM_WORD_RE.search(t) for t in nodes):
+            if not any(_has_replaceable_brand_word(t)
+                       for t in nodes) or (
+                    not any(_THORIUM_WORD_RE.search(t)
+                            for t in nodes)
+                    and _chromium_is_attribution(
+                        "".join(nodes))):
+                # No brand word, or only attribution Chromium
+                # (open source project) which stays.
                 final_ids.add(old_id)
                 continue
             if _lumo_systematic_excluded(name, content,
@@ -2852,13 +2915,14 @@ def lumo_systematic_brand_pass(chromium_src):
                 continue
             body = text[body_start:end - len("</message>")]
             new_body, n = _replace_thorium_word_outside_ph(
-                body, f"{rel}: {name}")
+                body, f"{rel}: {name}",
+                protect_chromium=_chromium_is_attribution(body))
             if n == 0:
                 raise StageError(
                     f"systematic brand pass: {rel}: {name} was "
                     "selected for replacement but its raw body "
-                    "has no replaceable 'Thorium'; the file's "
-                    "shape drifted.")
+                    "has no replaceable 'Thorium'/'Chromium'; "
+                    "the file's shape drifted.")
             new_seg = (text[start:body_start] + new_body
                        + "</message>")
             try:
@@ -2868,11 +2932,13 @@ def lumo_systematic_brand_pass(chromium_src):
                     f"systematic brand pass: {rel}: {name}: "
                     f"edited message no longer parses: {exc}")
             if any(_THORIUM_WORD_RE.search(t)
+                   or (_CHROMIUM_WORD_RE.search(t)
+                       and not _chromium_is_attribution(body))
                    for t in _grd_text_nodes(new_elem)):
                 raise StageError(
                     f"systematic brand pass: {rel}: {name} "
-                    "still contains 'Thorium' in a text node "
-                    "after replacement.")
+                    "still contains 'Thorium'/'Chromium' in a "
+                    "text node after replacement.")
             new_content = _grd_presentable_content(new_elem)
             new_id = _grit_message_id(new_content, meaning)
             op = id_ops.setdefault(old_id, (new_id, new_content))
@@ -2916,7 +2982,9 @@ def lumo_systematic_brand_pass(chromium_src):
             if not match:
                 continue
             new_body, _ = _replace_thorium_word_outside_ph(
-                match.group(1), f"{rel}: translation {old_id}")
+                match.group(1), f"{rel}: translation {old_id}",
+                protect_chromium=_chromium_is_attribution(
+                    match.group(1)))
             text, n = _retarget_xtb_entry(
                 text, old_id, new_id, new_body,
                 old_id in final_ids,
@@ -2948,7 +3016,8 @@ def lumo_systematic_brand_pass(chromium_src):
         _walk_grd_messages(root, (), msgs)
         for elem, ifs in msgs:
             nodes = _grd_text_nodes(elem)
-            if not any(_THORIUM_WORD_RE.search(t) for t in nodes):
+            if not any(_has_replaceable_brand_word(t)
+                       for t in nodes):
                 continue
             name = elem.get("name") or ""
             content = _grd_presentable_content(elem)
@@ -2957,15 +3026,22 @@ def lumo_systematic_brand_pass(chromium_src):
                 continue
             if not all(_grd_if_applies(e) for e in ifs):
                 continue
+            if not any(_THORIUM_WORD_RE.search(t) for t in nodes) \
+                    and _chromium_is_attribution(
+                        "".join(nodes)):
+                # Attribution Chromium (open source project)
+                # stays by decision.
+                continue
             remaining += 1
     if remaining:
         raise StageError(
             f"systematic brand pass: {remaining} unprotected "
-            "Windows-build messages still contain 'Thorium' "
-            "after the pass; refusing to ship them.")
+            "Windows-build messages still contain "
+            "'Thorium'/'Chromium' after the pass; refusing "
+            "to ship them.")
     return [
-        ("systematic GRD pass (Thorium -> Lumo in message text)",
-         total_en),
+        ("systematic GRD pass (Thorium/Chromium -> Lumo in "
+         "message text)", total_en),
         ("systematic ja XTB re-keying", total_ja),
     ]
 
@@ -2994,6 +3070,24 @@ _FLAG_ENTRY_WORD_RE = re.compile(
     r"(?<!original )Thorium(?![A-Za-z0-9])"
     r"(?! 2024)")
 
+# Chromium mentions in flag descriptions are comparisons
+# against the stock browser, not the product slot, so a plain
+# Chromium -> Lumo swap would contradict the sentence
+# ("Chromium's default icons instead of Lumo's custom icons").
+# Reword those four phrases to the stock/standard wording;
+# any other Chromium word still becomes Lumo. The translation
+# table's en entries must match the post-pass literals exactly
+# (three-way check in lumo_flag_translation_pass), so its
+# en/ja for these four entries move together with this list.
+_FLAG_CHROMIUM_PHRASES = (
+    ("Chromium's default icon designs",
+     "the standard default icon designs"),
+    ("internal Chromium component extensions",
+     "internal component extensions"),
+    ("classic Chromium theme", "classic theme"),
+    (", as in Chromium", ""),
+)
+
 
 def _lumo_flag_translation_entries():
     """Best-effort load of the batch H translation table's
@@ -3015,7 +3109,7 @@ def _lumo_flag_translation_entries():
 
 
 def lumo_flag_entries_brand_pass(chromium_src):
-    """Thorium -> Lumo in the flags header's display strings.
+    """Thorium/Chromium -> Lumo in the flags header's strings.
     Returns [(description, count)]; idempotent (protected
     literals are re-counted as protected on every run)."""
     path = chromium_src / "chrome/browser/thorium_flag_entries.h"
@@ -3044,12 +3138,21 @@ def lumo_flag_entries_brand_pass(chromium_src):
     for match in literal_re.finditer(text):
         lit = match.group(0)
         if translated and _flag_translation_unquote(lit) in translated:
-            if _THORIUM_WORD_RE.search(lit):
+            if _has_replaceable_brand_word(lit):
                 protected += 1
             continue
-        if not _THORIUM_WORD_RE.search(lit):
+        if not _has_replaceable_brand_word(lit):
             continue
-        new_lit, n = _FLAG_ENTRY_WORD_RE.subn("Lumo", lit)
+        new_lit = lit
+        n = 0
+        for old_phrase, new_phrase in _FLAG_CHROMIUM_PHRASES:
+            if old_phrase in new_lit:
+                new_lit = new_lit.replace(old_phrase, new_phrase)
+                n += 1
+        new_lit, k = _FLAG_ENTRY_WORD_RE.subn("Lumo", new_lit)
+        n += k
+        new_lit, k = _CHROMIUM_WORD_RE.subn("Lumo", new_lit)
+        n += k
         if n == 0:
             protected += 1
             continue
@@ -3059,7 +3162,7 @@ def lumo_flag_entries_brand_pass(chromium_src):
         replaced += n
     if replaced == 0 and protected == 0:
         raise StageError(
-            "flag entries pass: no 'Thorium' display strings "
+            "flag entries pass: no 'Thorium'/'Chromium' strings "
             "found in thorium_flag_entries.h at all; the pinned "
             "header may have drifted.")
     if replaced:

@@ -15521,8 +15521,8 @@
    "ja": "タブ幅のカスタマイズ"
   },
   "chrome/browser/thorium_flag_entries.h|disable-aero:description": {
-   "en": "Use the classic Chromium theme designed to mimick \"Aero\" window controls. Typically used when desktop composition is disabled or unavailable.",
-   "ja": "「Aero」風のウィンドウコントロールを模した、クラシックな Chromium テーマを使います。通常は、デスクトップコンポジションが無効または利用できない場合に使います。"
+   "en": "Use the classic theme designed to mimick \"Aero\" window controls. Typically used when desktop composition is disabled or unavailable.",
+   "ja": "「Aero」風のウィンドウコントロールを模した、クラシックなテーマを使います。通常は、デスクトップコンポジションが無効または利用できない場合に使います。"
   },
   "chrome/browser/thorium_flag_entries.h|disable-aero:name": {
    "en": "Disable Aero Window Frame Compositing",
@@ -15569,8 +15569,8 @@
    "ja": "Lumo のセキュア DNS フォールバックを無効にする"
   },
   "chrome/browser/thorium_flag_entries.h|disable-thorium-icons:description": {
-   "en": "Uses Chromium's default icon designs and colors instead of Lumo's custom icons throughout the browser UI.",
-   "ja": "ブラウザ UI 全体で、Lumo のカスタムアイコンの代わりに Chromium 既定のアイコンのデザインと色を使います。"
+   "en": "Uses the standard default icon designs and colors instead of Lumo's custom icons throughout the browser UI.",
+   "ja": "ブラウザ UI 全体で、Lumo のカスタムアイコンの代わりに標準のアイコンデザインと色を使います。"
   },
   "chrome/browser/thorium_flag_entries.h|disable-thorium-icons:name": {
    "en": "Disable Lumo Custom Icons",
@@ -15609,8 +15609,8 @@
    "ja": "ダウンロードシェルフを復活させる"
   },
   "chrome/browser/thorium_flag_entries.h|downloads-show-full-url:description": {
-   "en": "Shows full download URLs below the source on the downloads page. Enabled by default. Disable to show only the source, as in Chromium. The copy download link button remains available.",
-   "ja": "ダウンロードページで、取得元の下に完全なダウンロード URL を表示します。既定では有効です。無効にすると、Chromium と同様に取得元だけを表示します。ダウンロードリンクをコピーするボタンは引き続き使えます。"
+   "en": "Shows full download URLs below the source on the downloads page. Enabled by default. Disable to show only the source. The copy download link button remains available.",
+   "ja": "ダウンロードページで、取得元の下に完全なダウンロード URL を表示します。既定では有効です。無効にすると取得元だけを表示します。ダウンロードリンクをコピーするボタンは引き続き使えます。"
   },
   "chrome/browser/thorium_flag_entries.h|downloads-show-full-url:name": {
    "en": "Show Full Download URLs",
@@ -15969,8 +15969,8 @@
    "ja": "アバターボタンの表示／非表示"
   },
   "chrome/browser/thorium_flag_entries.h|show-component-extension-options:description": {
-   "en": "Shows internal Chromium component extensions on the `chrome://extensions`. These are normally hidden, but this is an override for debugging or inspection.",
-   "ja": "chrome://extensions に、Chromium の内部コンポーネント拡張機能を表示します。通常は隠されていますが、デバッグや確認のために上書きできるようにします。"
+   "en": "Shows internal component extensions on the `chrome://extensions`. These are normally hidden, but this is an override for debugging or inspection.",
+   "ja": "chrome://extensions に、内部コンポーネント拡張機能を表示します。通常は隠されていますが、デバッグや確認のために上書きできるようにします。"
   },
   "chrome/browser/thorium_flag_entries.h|show-component-extension-options:name": {
    "en": "Show Component Extension Options",

@@ -10,7 +10,7 @@ index 4aad9eb..1110041 100644
 +      ホバー中の非アクティブなタブに閉じるボタンを表示 (Lumo)
 +    </message>
 +    <message name="IDS_CHROMELABS_LUMO_HOVER_SHOW_CLOSE_BUTTON_DESCRIPTION" desc="Description of the Lumo Labs experiment shown in the Labs bubble.">
-+      非アクティブなタブにマウスカーソルを合わせると、タブが狭い場合でも閉じるボタン（×）を表示し、そのまま閉じられるようにします。既定で有効です。無効にすると Chromium 標準の挙動に戻ります（Lumo パッチ 0041）。
++      非アクティブなタブにマウスカーソルを合わせると、タブが狭い場合でも閉じるボタン（×）を表示し、そのまま閉じられるようにします。既定で有効です。無効にすると標準の挙動に戻ります（Lumo パッチ 0041）。
 +    </message>
      <message name="IDS_CHROMELABS_LUMO_SIDEBAR_NAME" desc="Name of the Lumo Labs experiment shown in the Labs bubble.">
        サイドバー (Lumo)

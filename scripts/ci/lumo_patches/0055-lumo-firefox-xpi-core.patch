@@ -247,7 +247,7 @@ index 0000000..f74c3bc
 +  }
 +  if (scrubbed) {
 +    AddWarning(warnings,
-+               "Removed SVG icon references: Chromium cannot decode "
++               "Removed SVG icon references: Lumo cannot decode "
 +               "SVG icons at install time, so the add-on uses the "
 +               "default icon.");
 +  }
@@ -643,7 +643,7 @@ index 0000000..f74c3bc
 +    }
 +    if (unmapped > 0) {
 +      AddWarning(warnings,
-+                 "Dropped theme colors with no Chromium equivalent "
++                 "Dropped theme colors with no Lumo equivalent "
 +                 "(popup, sidebar, toolbar field colors, ...).");
 +    }
 +    if (!new_colors.empty()) {
@@ -658,7 +658,7 @@ index 0000000..f74c3bc
 +    const std::string* frame = images->FindString("theme_frame");
 +    if (frame && IsSvgPath(*frame)) {
 +      AddWarning(warnings,
-+                 "Dropped the SVG 'theme_frame' image: Chromium theme "
++                 Dropped the SVG 'theme_frame' image: Lumo theme "
 +                 "images must be bitmap images.");
 +      frame = nullptr;
 +    }
@@ -669,7 +669,7 @@ index 0000000..f74c3bc
 +    }
 +    if (images->size() > (images->contains("theme_frame") ? 1u : 0u)) {
 +      AddWarning(warnings,
-+                 "Dropped theme images with no Chromium equivalent.");
++                 "Dropped theme images with no Lumo equivalent.");
 +    }
 +  }
 +  if (theme->contains(keys::kThemeDisplayProperties)) {
@@ -761,7 +761,7 @@ index 0000000..f74c3bc
 +  // answers in the expected format. Updates arrive by reinstalling.
 +  RemoveKeyWithWarning(manifest, keys::kUpdateURL,
 +                       "Firefox update manifests are not understood by "
-+                       "the Chromium update client",
++                       "the Lumo update client",
 +                       warnings);
 +
 +  // developer.name / developer.url -> author / homepage_url.
