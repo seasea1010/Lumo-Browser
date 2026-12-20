@@ -2498,6 +2498,11 @@ LUMO_SYSTEMATIC_GRD_FILES = (
     "components/security_interstitials_strings.grdp",
     "components/ssl_errors_strings.grdp",
     "components/version_ui_strings.grdp",
+    # Not a part of the parents above: the extensions install
+    # strings. Thorium's rebase does not touch it either, and
+    # its product slot still says Chrome ("Try restarting
+    # Chrome", ja "Chrome を再起動").
+    "extensions/strings/extensions_strings.grd",
 )
 
 # Japanese XTBs the re-keyed translations can live in. An id is
@@ -2512,6 +2517,7 @@ LUMO_SYSTEMATIC_JA_XTB_FILES = (
     "components/strings/components_strings_ja.xtb",
     "components/strings/components_chromium_strings_ja.xtb",
     "components/strings/privacy_sandbox_strings_ja.xtb",
+    "extensions/strings/extensions_strings_ja.xtb",
 )
 
 # grit <if expr> defines for the Windows desktop build Lumo
@@ -2579,9 +2585,23 @@ _CHROMIUM_WORD_RE = re.compile(
     r"オープンソース|プロジェクト|project))")
 
 
+# A few product-slot strings keep the Google-flavor word
+# "Chrome" even in Chromium builds (extensions install error,
+# "add-ons for Chrome", password-manager reauth/share text).
+# That slot is Lumo too. Real Google service/product names
+# stay: "Chrome Web Store" (ja ウェブストア), "Google Chrome",
+# the "Chrome Refresh 2023" design name, and legacy
+# "Chrome Apps".
+_CHROME_WORD_RE = re.compile(
+    r"(?<![A-Za-z0-9])(?<!Google )Chrome(?![A-Za-z0-9])"
+    r"(?! Web Store)(?!\s*ウェブストア)(?! Refresh)"
+    r"(?! Apps)")
+
+
 def _has_replaceable_brand_word(text):
     return bool(_THORIUM_WORD_RE.search(text)
-                or _CHROMIUM_WORD_RE.search(text))
+                or _CHROMIUM_WORD_RE.search(text)
+                or _CHROME_WORD_RE.search(text))
 _GRD_MESSAGE_NAME_RE = re.compile(r'\bname\s*=\s*"([^"]+)"')
 
 
@@ -2751,6 +2771,8 @@ def _replace_thorium_word_outside_ph(raw, desc,
             if not protect_chromium:
                 seg, k2 = _CHROMIUM_WORD_RE.subn("Lumo", seg)
                 k += k2
+            seg, k2 = _CHROME_WORD_RE.subn("Lumo", seg)
+            k += k2
             out.append(seg)
             count += k
             break
@@ -2759,6 +2781,8 @@ def _replace_thorium_word_outside_ph(raw, desc,
         if not protect_chromium:
             seg, k2 = _CHROMIUM_WORD_RE.subn("Lumo", seg)
             k += k2
+        seg, k2 = _CHROME_WORD_RE.subn("Lumo", seg)
+        k += k2
         out.append(seg)
         count += k
         tag_end = _xml_tag_end(raw, start, desc)
@@ -2932,6 +2956,7 @@ def lumo_systematic_brand_pass(chromium_src):
                     f"systematic brand pass: {rel}: {name}: "
                     f"edited message no longer parses: {exc}")
             if any(_THORIUM_WORD_RE.search(t)
+                   or _CHROME_WORD_RE.search(t)
                    or (_CHROMIUM_WORD_RE.search(t)
                        and not _chromium_is_attribution(body))
                    for t in _grd_text_nodes(new_elem)):
