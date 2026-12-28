@@ -73,6 +73,21 @@ on:
       stage:
         description: This stage's number
         value: ${{ jobs.build.outputs.stage }}
+    secrets:
+      GOOGLE_API_KEY:
+        required: false
+      GOOGLE_DEFAULT_CLIENT_ID:
+        required: false
+      GOOGLE_DEFAULT_CLIENT_SECRET:
+        required: false
+      LUMO_LOCK_HASH:
+        required: false
+      LUMO_LOCK_HASH_2:
+        required: false
+      LUMO_LAUNCH_DIST_ID:
+        required: false
+      LUMO_LAUNCH_KEY:
+        required: false
 
 permissions:
   contents: read
@@ -81,10 +96,14 @@ permissions:
 env:
   BUILD_ROOT: C:/lumo-build
   BUILD_STATE_ZIP: build-state.zip
-  # Pinned inputs. Thorium commit 382f9a88 is the main-branch commit
-  # whose version.py declares THORIUM_VERSION = "156.0.8078.80".
-  THORIUM_COMMIT: 382f9a882a4dce4e308f1aef71dad6f648e5a081
-  CHROMIUM_TAG: 156.0.8078.80
+  # Pinned inputs. Thorium commit 9791cbe7 is the M159.0.8154.74
+  # tag commit; the Chromium tarball tag is 159.0.8154.112.
+  THORIUM_COMMIT: 9791cbe72049cfdfc334c5e73b98ea5703346ab7
+  CHROMIUM_TAG: 159.0.8154.112
+  # Official build: stage.py must fail instead of silently
+  # shipping with the startup lock disabled when its secret is
+  # missing (security plan B1/A2(a)).
+  LUMO_REQUIRE_SECRETS: "1"
 
 jobs:
   build:
@@ -113,7 +132,7 @@ jobs:
           if (-not (Get-Command 7z -ErrorAction SilentlyContinue)) {
             throw '7z is not available on this runner'
           }
-          # Chromium 156 needs the Windows 11 SDK 10.0.28000.x
+          # Chromium 159 needs the Windows 11 SDK 10.0.28000.x
           # (Helium installs 10.0.28000.0 the same way). Verified in
           # practice by runs #11/#12 (2026-11-15), which completed
           # gn gen and the full compile with this SDK in place.
@@ -202,6 +221,7 @@ jobs:
           LUMO_LAUNCH_DIST_ID: ${{ secrets.LUMO_LAUNCH_DIST_ID }}
           LUMO_LAUNCH_KEY: ${{ secrets.LUMO_LAUNCH_KEY }}
           LUMO_BUILD_NUMBER: ${{ inputs.build-number }}
+          LUMO_REQUIRE_SECRETS: ${{ env.LUMO_REQUIRE_SECRETS }}
         run: |
           set +e
           python scripts/ci/stage.py \
