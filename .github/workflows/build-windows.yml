@@ -96,7 +96,14 @@ jobs:
   build-1:
     if: ${{ inputs.resume-stage == 0 }}
     uses: ./.github/workflows/build-stage.yml
-    secrets: inherit
+    secrets:
+      GOOGLE_API_KEY: ${{ secrets.GOOGLE_API_KEY }}
+      GOOGLE_DEFAULT_CLIENT_ID: ${{ secrets.GOOGLE_DEFAULT_CLIENT_ID }}
+      GOOGLE_DEFAULT_CLIENT_SECRET: ${{ secrets.GOOGLE_DEFAULT_CLIENT_SECRET }}
+      LUMO_LOCK_HASH: ${{ secrets.LUMO_LOCK_HASH }}
+      LUMO_LOCK_HASH_2: ${{ secrets.LUMO_LOCK_HASH_2 }}
+      LUMO_LAUNCH_DIST_ID: ${{ secrets.LUMO_LAUNCH_DIST_ID }}
+      LUMO_LAUNCH_KEY: ${{ secrets.LUMO_LAUNCH_KEY }}
     with:
       stage: 1
       from-artifact: false
@@ -108,7 +115,14 @@ jobs:
     needs: build-1
     if: ${{ !cancelled() && !failure() && (needs.build-1.outputs.finished == 'false' || inputs.resume-stage == 2) }}
     uses: ./.github/workflows/build-stage.yml
-    secrets: inherit
+    secrets:
+      GOOGLE_API_KEY: ${{ secrets.GOOGLE_API_KEY }}
+      GOOGLE_DEFAULT_CLIENT_ID: ${{ secrets.GOOGLE_DEFAULT_CLIENT_ID }}
+      GOOGLE_DEFAULT_CLIENT_SECRET: ${{ secrets.GOOGLE_DEFAULT_CLIENT_SECRET }}
+      LUMO_LOCK_HASH: ${{ secrets.LUMO_LOCK_HASH }}
+      LUMO_LOCK_HASH_2: ${{ secrets.LUMO_LOCK_HASH_2 }}
+      LUMO_LAUNCH_DIST_ID: ${{ secrets.LUMO_LAUNCH_DIST_ID }}
+      LUMO_LAUNCH_KEY: ${{ secrets.LUMO_LAUNCH_KEY }}
     with:
       stage: 2
       from-artifact: true
@@ -121,7 +135,14 @@ jobs:
     needs: build-2
     if: ${{ !cancelled() && !failure() && (needs.build-2.outputs.finished == 'false' || inputs.resume-stage == 3) }}
     uses: ./.github/workflows/build-stage.yml
-    secrets: inherit
+    secrets:
+      GOOGLE_API_KEY: ${{ secrets.GOOGLE_API_KEY }}
+      GOOGLE_DEFAULT_CLIENT_ID: ${{ secrets.GOOGLE_DEFAULT_CLIENT_ID }}
+      GOOGLE_DEFAULT_CLIENT_SECRET: ${{ secrets.GOOGLE_DEFAULT_CLIENT_SECRET }}
+      LUMO_LOCK_HASH: ${{ secrets.LUMO_LOCK_HASH }}
+      LUMO_LOCK_HASH_2: ${{ secrets.LUMO_LOCK_HASH_2 }}
+      LUMO_LAUNCH_DIST_ID: ${{ secrets.LUMO_LAUNCH_DIST_ID }}
+      LUMO_LAUNCH_KEY: ${{ secrets.LUMO_LAUNCH_KEY }}
     with:
       stage: 3
       from-artifact: true
@@ -134,7 +155,14 @@ jobs:
     needs: build-3
     if: ${{ !cancelled() && !failure() && (needs.build-3.outputs.finished == 'false' || inputs.resume-stage == 4) }}
     uses: ./.github/workflows/build-stage.yml
-    secrets: inherit
+    secrets:
+      GOOGLE_API_KEY: ${{ secrets.GOOGLE_API_KEY }}
+      GOOGLE_DEFAULT_CLIENT_ID: ${{ secrets.GOOGLE_DEFAULT_CLIENT_ID }}
+      GOOGLE_DEFAULT_CLIENT_SECRET: ${{ secrets.GOOGLE_DEFAULT_CLIENT_SECRET }}
+      LUMO_LOCK_HASH: ${{ secrets.LUMO_LOCK_HASH }}
+      LUMO_LOCK_HASH_2: ${{ secrets.LUMO_LOCK_HASH_2 }}
+      LUMO_LAUNCH_DIST_ID: ${{ secrets.LUMO_LAUNCH_DIST_ID }}
+      LUMO_LAUNCH_KEY: ${{ secrets.LUMO_LAUNCH_KEY }}
     with:
       stage: 4
       from-artifact: true
@@ -147,7 +175,14 @@ jobs:
     needs: build-4
     if: ${{ !cancelled() && !failure() && (needs.build-4.outputs.finished == 'false' || inputs.resume-stage == 5) }}
     uses: ./.github/workflows/build-stage.yml
-    secrets: inherit
+    secrets:
+      GOOGLE_API_KEY: ${{ secrets.GOOGLE_API_KEY }}
+      GOOGLE_DEFAULT_CLIENT_ID: ${{ secrets.GOOGLE_DEFAULT_CLIENT_ID }}
+      GOOGLE_DEFAULT_CLIENT_SECRET: ${{ secrets.GOOGLE_DEFAULT_CLIENT_SECRET }}
+      LUMO_LOCK_HASH: ${{ secrets.LUMO_LOCK_HASH }}
+      LUMO_LOCK_HASH_2: ${{ secrets.LUMO_LOCK_HASH_2 }}
+      LUMO_LAUNCH_DIST_ID: ${{ secrets.LUMO_LAUNCH_DIST_ID }}
+      LUMO_LAUNCH_KEY: ${{ secrets.LUMO_LAUNCH_KEY }}
     with:
       stage: 5
       from-artifact: true
@@ -160,7 +195,14 @@ jobs:
     needs: build-5
     if: ${{ !cancelled() && !failure() && (needs.build-5.outputs.finished == 'false' || inputs.resume-stage == 6) }}
     uses: ./.github/workflows/build-stage.yml
-    secrets: inherit
+    secrets:
+      GOOGLE_API_KEY: ${{ secrets.GOOGLE_API_KEY }}
+      GOOGLE_DEFAULT_CLIENT_ID: ${{ secrets.GOOGLE_DEFAULT_CLIENT_ID }}
+      GOOGLE_DEFAULT_CLIENT_SECRET: ${{ secrets.GOOGLE_DEFAULT_CLIENT_SECRET }}
+      LUMO_LOCK_HASH: ${{ secrets.LUMO_LOCK_HASH }}
+      LUMO_LOCK_HASH_2: ${{ secrets.LUMO_LOCK_HASH_2 }}
+      LUMO_LAUNCH_DIST_ID: ${{ secrets.LUMO_LAUNCH_DIST_ID }}
+      LUMO_LAUNCH_KEY: ${{ secrets.LUMO_LAUNCH_KEY }}
     with:
       stage: 6
       from-artifact: true
@@ -173,7 +215,14 @@ jobs:
     needs: build-6
     if: ${{ !cancelled() && !failure() && (needs.build-6.outputs.finished == 'false' || inputs.resume-stage == 7) }}
     uses: ./.github/workflows/build-stage.yml
-    secrets: inherit
+    secrets:
+      GOOGLE_API_KEY: ${{ secrets.GOOGLE_API_KEY }}
+      GOOGLE_DEFAULT_CLIENT_ID: ${{ secrets.GOOGLE_DEFAULT_CLIENT_ID }}
+      GOOGLE_DEFAULT_CLIENT_SECRET: ${{ secrets.GOOGLE_DEFAULT_CLIENT_SECRET }}
+      LUMO_LOCK_HASH: ${{ secrets.LUMO_LOCK_HASH }}
+      LUMO_LOCK_HASH_2: ${{ secrets.LUMO_LOCK_HASH_2 }}
+      LUMO_LAUNCH_DIST_ID: ${{ secrets.LUMO_LAUNCH_DIST_ID }}
+      LUMO_LAUNCH_KEY: ${{ secrets.LUMO_LAUNCH_KEY }}
     with:
       stage: 7
       from-artifact: true
@@ -186,7 +235,14 @@ jobs:
     needs: build-7
     if: ${{ !cancelled() && !failure() && (needs.build-7.outputs.finished == 'false' || inputs.resume-stage == 8) }}
     uses: ./.github/workflows/build-stage.yml
-    secrets: inherit
+    secrets:
+      GOOGLE_API_KEY: ${{ secrets.GOOGLE_API_KEY }}
+      GOOGLE_DEFAULT_CLIENT_ID: ${{ secrets.GOOGLE_DEFAULT_CLIENT_ID }}
+      GOOGLE_DEFAULT_CLIENT_SECRET: ${{ secrets.GOOGLE_DEFAULT_CLIENT_SECRET }}
+      LUMO_LOCK_HASH: ${{ secrets.LUMO_LOCK_HASH }}
+      LUMO_LOCK_HASH_2: ${{ secrets.LUMO_LOCK_HASH_2 }}
+      LUMO_LAUNCH_DIST_ID: ${{ secrets.LUMO_LAUNCH_DIST_ID }}
+      LUMO_LAUNCH_KEY: ${{ secrets.LUMO_LAUNCH_KEY }}
     with:
       stage: 8
       from-artifact: true
@@ -199,7 +255,14 @@ jobs:
     needs: build-8
     if: ${{ !cancelled() && !failure() && (needs.build-8.outputs.finished == 'false' || inputs.resume-stage == 9) }}
     uses: ./.github/workflows/build-stage.yml
-    secrets: inherit
+    secrets:
+      GOOGLE_API_KEY: ${{ secrets.GOOGLE_API_KEY }}
+      GOOGLE_DEFAULT_CLIENT_ID: ${{ secrets.GOOGLE_DEFAULT_CLIENT_ID }}
+      GOOGLE_DEFAULT_CLIENT_SECRET: ${{ secrets.GOOGLE_DEFAULT_CLIENT_SECRET }}
+      LUMO_LOCK_HASH: ${{ secrets.LUMO_LOCK_HASH }}
+      LUMO_LOCK_HASH_2: ${{ secrets.LUMO_LOCK_HASH_2 }}
+      LUMO_LAUNCH_DIST_ID: ${{ secrets.LUMO_LAUNCH_DIST_ID }}
+      LUMO_LAUNCH_KEY: ${{ secrets.LUMO_LAUNCH_KEY }}
     with:
       stage: 9
       from-artifact: true
@@ -212,7 +275,14 @@ jobs:
     needs: build-9
     if: ${{ !cancelled() && !failure() && (needs.build-9.outputs.finished == 'false' || inputs.resume-stage == 10) }}
     uses: ./.github/workflows/build-stage.yml
-    secrets: inherit
+    secrets:
+      GOOGLE_API_KEY: ${{ secrets.GOOGLE_API_KEY }}
+      GOOGLE_DEFAULT_CLIENT_ID: ${{ secrets.GOOGLE_DEFAULT_CLIENT_ID }}
+      GOOGLE_DEFAULT_CLIENT_SECRET: ${{ secrets.GOOGLE_DEFAULT_CLIENT_SECRET }}
+      LUMO_LOCK_HASH: ${{ secrets.LUMO_LOCK_HASH }}
+      LUMO_LOCK_HASH_2: ${{ secrets.LUMO_LOCK_HASH_2 }}
+      LUMO_LAUNCH_DIST_ID: ${{ secrets.LUMO_LAUNCH_DIST_ID }}
+      LUMO_LAUNCH_KEY: ${{ secrets.LUMO_LAUNCH_KEY }}
     with:
       stage: 10
       from-artifact: true
@@ -225,7 +295,14 @@ jobs:
     needs: build-10
     if: ${{ !cancelled() && !failure() && (needs.build-10.outputs.finished == 'false' || inputs.resume-stage == 11) }}
     uses: ./.github/workflows/build-stage.yml
-    secrets: inherit
+    secrets:
+      GOOGLE_API_KEY: ${{ secrets.GOOGLE_API_KEY }}
+      GOOGLE_DEFAULT_CLIENT_ID: ${{ secrets.GOOGLE_DEFAULT_CLIENT_ID }}
+      GOOGLE_DEFAULT_CLIENT_SECRET: ${{ secrets.GOOGLE_DEFAULT_CLIENT_SECRET }}
+      LUMO_LOCK_HASH: ${{ secrets.LUMO_LOCK_HASH }}
+      LUMO_LOCK_HASH_2: ${{ secrets.LUMO_LOCK_HASH_2 }}
+      LUMO_LAUNCH_DIST_ID: ${{ secrets.LUMO_LAUNCH_DIST_ID }}
+      LUMO_LAUNCH_KEY: ${{ secrets.LUMO_LAUNCH_KEY }}
     with:
       stage: 11
       from-artifact: true
@@ -238,7 +315,14 @@ jobs:
     needs: build-11
     if: ${{ !cancelled() && !failure() && (needs.build-11.outputs.finished == 'false' || inputs.resume-stage == 12) }}
     uses: ./.github/workflows/build-stage.yml
-    secrets: inherit
+    secrets:
+      GOOGLE_API_KEY: ${{ secrets.GOOGLE_API_KEY }}
+      GOOGLE_DEFAULT_CLIENT_ID: ${{ secrets.GOOGLE_DEFAULT_CLIENT_ID }}
+      GOOGLE_DEFAULT_CLIENT_SECRET: ${{ secrets.GOOGLE_DEFAULT_CLIENT_SECRET }}
+      LUMO_LOCK_HASH: ${{ secrets.LUMO_LOCK_HASH }}
+      LUMO_LOCK_HASH_2: ${{ secrets.LUMO_LOCK_HASH_2 }}
+      LUMO_LAUNCH_DIST_ID: ${{ secrets.LUMO_LAUNCH_DIST_ID }}
+      LUMO_LAUNCH_KEY: ${{ secrets.LUMO_LAUNCH_KEY }}
     with:
       stage: 12
       from-artifact: true
@@ -251,7 +335,14 @@ jobs:
     needs: build-12
     if: ${{ !cancelled() && !failure() && (needs.build-12.outputs.finished == 'false' || inputs.resume-stage == 13) }}
     uses: ./.github/workflows/build-stage.yml
-    secrets: inherit
+    secrets:
+      GOOGLE_API_KEY: ${{ secrets.GOOGLE_API_KEY }}
+      GOOGLE_DEFAULT_CLIENT_ID: ${{ secrets.GOOGLE_DEFAULT_CLIENT_ID }}
+      GOOGLE_DEFAULT_CLIENT_SECRET: ${{ secrets.GOOGLE_DEFAULT_CLIENT_SECRET }}
+      LUMO_LOCK_HASH: ${{ secrets.LUMO_LOCK_HASH }}
+      LUMO_LOCK_HASH_2: ${{ secrets.LUMO_LOCK_HASH_2 }}
+      LUMO_LAUNCH_DIST_ID: ${{ secrets.LUMO_LAUNCH_DIST_ID }}
+      LUMO_LAUNCH_KEY: ${{ secrets.LUMO_LAUNCH_KEY }}
     with:
       stage: 13
       from-artifact: true
@@ -264,7 +355,14 @@ jobs:
     needs: build-13
     if: ${{ !cancelled() && !failure() && (needs.build-13.outputs.finished == 'false' || inputs.resume-stage == 14) }}
     uses: ./.github/workflows/build-stage.yml
-    secrets: inherit
+    secrets:
+      GOOGLE_API_KEY: ${{ secrets.GOOGLE_API_KEY }}
+      GOOGLE_DEFAULT_CLIENT_ID: ${{ secrets.GOOGLE_DEFAULT_CLIENT_ID }}
+      GOOGLE_DEFAULT_CLIENT_SECRET: ${{ secrets.GOOGLE_DEFAULT_CLIENT_SECRET }}
+      LUMO_LOCK_HASH: ${{ secrets.LUMO_LOCK_HASH }}
+      LUMO_LOCK_HASH_2: ${{ secrets.LUMO_LOCK_HASH_2 }}
+      LUMO_LAUNCH_DIST_ID: ${{ secrets.LUMO_LAUNCH_DIST_ID }}
+      LUMO_LAUNCH_KEY: ${{ secrets.LUMO_LAUNCH_KEY }}
     with:
       stage: 14
       from-artifact: true
@@ -277,7 +375,14 @@ jobs:
     needs: build-14
     if: ${{ !cancelled() && !failure() && (needs.build-14.outputs.finished == 'false' || inputs.resume-stage == 15) }}
     uses: ./.github/workflows/build-stage.yml
-    secrets: inherit
+    secrets:
+      GOOGLE_API_KEY: ${{ secrets.GOOGLE_API_KEY }}
+      GOOGLE_DEFAULT_CLIENT_ID: ${{ secrets.GOOGLE_DEFAULT_CLIENT_ID }}
+      GOOGLE_DEFAULT_CLIENT_SECRET: ${{ secrets.GOOGLE_DEFAULT_CLIENT_SECRET }}
+      LUMO_LOCK_HASH: ${{ secrets.LUMO_LOCK_HASH }}
+      LUMO_LOCK_HASH_2: ${{ secrets.LUMO_LOCK_HASH_2 }}
+      LUMO_LAUNCH_DIST_ID: ${{ secrets.LUMO_LAUNCH_DIST_ID }}
+      LUMO_LAUNCH_KEY: ${{ secrets.LUMO_LAUNCH_KEY }}
     with:
       stage: 15
       from-artifact: true
@@ -577,6 +682,7 @@ jobs:
         env:
           LUMO_SIGN_PFX_BASE64: ${{ secrets.LUMO_SIGN_PFX_BASE64 }}
           LUMO_SIGN_PASSWORD: ${{ secrets.LUMO_SIGN_PASSWORD }}
+          LUMO_REQUIRE_SECRETS: "1"
         run: |
           # Self-signing (task 18, decided by the owner on
           # 2026-11-18): sign lumo.exe — and only
@@ -592,13 +698,12 @@ jobs:
           # to a temp file, used once, and always deleted in the
           # finally block; neither the password nor the PFX
           # contents are ever echoed.
-          # Migration safety: while the secrets are not
-          # registered yet, skip signing with a warning instead
-          # of failing the whole packaging job.
+          # Official build (LUMO_REQUIRE_SECRETS=1): missing
+          # signing secrets are a hard failure, never a silently
+          # unsigned package (security plan B1/A2(a)).
           if ([string]::IsNullOrWhiteSpace($env:LUMO_SIGN_PFX_BASE64) -or
               [string]::IsNullOrWhiteSpace($env:LUMO_SIGN_PASSWORD)) {
-            Write-Host '::warning::LUMO_SIGN_PFX_BASE64 / LUMO_SIGN_PASSWORD secrets are not set; packaging lumo.exe UNSIGNED.'
-            return
+            throw 'LUMO_SIGN_PFX_BASE64 / LUMO_SIGN_PASSWORD secrets are not set; refusing to package lumo.exe UNSIGNED (LUMO_REQUIRE_SECRETS=1).'
           }
           $exePath = 'C:\lumo-package\lumo-build\src\out\thorium\lumo.exe'
           if (-not (Test-Path $exePath)) { throw "lumo.exe not found for signing: $exePath" }
@@ -636,7 +741,7 @@ jobs:
           $outDir = 'C:\lumo-package\lumo-build\src\out\thorium'
           @'
           Lumo — pre-release portable build (AVX2, Windows x64).
-          Built from a Thorium-style Chromium fork (Chromium 156).
+          Built from a Thorium-style Chromium fork (Chromium 159).
           Proprietary software, Copyright (c) 2026 seasea1010.
           All rights reserved. Do not use, copy, or redistribute.
           See LICENSE.md in the Lumo-Browser repository.
@@ -667,12 +772,17 @@ jobs:
           7z a -tzip lumo-windows-x64.zip "$outDir\*" -mx=3 -mtc=on
           if ($LASTEXITCODE -ne 0) { throw "7z packaging failed: $LASTEXITCODE" }
           Get-Item lumo-windows-x64.zip | Select-Object Name, Length | Format-List
+          $hash = (Get-FileHash lumo-windows-x64.zip -Algorithm SHA256).Hash.ToLower()
+          "$hash  lumo-windows-x64.zip" | Set-Content -Path lumo-windows-x64.zip.sha256 -Encoding ASCII
+          Write-Host "sha256: $hash"
 
       - name: Upload portable package
         uses: actions/upload-artifact@v6
         with:
           name: lumo-windows-x64
-          path: lumo-windows-x64.zip
+          path: |
+            lumo-windows-x64.zip
+            lumo-windows-x64.zip.sha256
           if-no-files-found: error
           retention-days: 30
           compression-level: 0
@@ -723,14 +833,16 @@ jobs:
             exit 1
           fi
           SHA256=$(sha256sum "$ZIP" | awk '{print $1}')
+          SHA_FILE=""
+          if [ -f "publish/lumo-windows-x64.zip.sha256" ]; then SHA_FILE="publish/lumo-windows-x64.zip.sha256"; fi
           NOTES=$(printf 'Automated publish from the Lumo-Browser build workflow.\n\n- Run: %s/%s/actions/runs/%s\n- Head commit: %s\n- Artifact: lumo-windows-x64.zip\n- sha256: %s\n' "$GITHUB_SERVER_URL" "$GITHUB_REPOSITORY" "$GITHUB_RUN_ID" "$GITHUB_SHA" "$SHA256")
           # Idempotent: a re-run of the same build number replaces the
           # asset on the existing release instead of failing.
           if gh release view "$TAG" --repo seasea1010/Lumo-Releases >/dev/null 2>&1; then
             echo "Release $TAG already exists; replacing the asset (--clobber)."
-            gh release upload "$TAG" "$ZIP" --repo seasea1010/Lumo-Releases --clobber
+            gh release upload "$TAG" "$ZIP" ${SHA_FILE:+"$SHA_FILE"} --repo seasea1010/Lumo-Releases --clobber
           else
-            gh release create "$TAG" "$ZIP" \
+            gh release create "$TAG" "$ZIP" ${SHA_FILE:+"$SHA_FILE"} \
               --repo seasea1010/Lumo-Releases \
               --title "Lumo build #${GITHUB_RUN_NUMBER} (Windows)" \
               --notes "$NOTES"
