@@ -1,10 +1,9 @@
 diff --git a/chrome/browser/resources/settings/people_page/people_page.html.ts b/chrome/browser/resources/settings/people_page/people_page.html.ts
-index b330308..d737cfd 100644
 --- a/chrome/browser/resources/settings/people_page/people_page.html.ts
 +++ b/chrome/browser/resources/settings/people_page/people_page.html.ts
-@@ -105,6 +105,40 @@ export function getHtml(this: SettingsPeoplePageElement) {
-             ?hidden="${!this.shouldHideSyncSetupLinkRow_()}">
-         </cr-link-row>
+@@ -96,6 +96,40 @@
+         ?hidden="${!this.shouldHideSyncSetupLinkRow_()}">
+     </cr-link-row>
  
 +        <!-- Lumo: Sync self-test (Lumo patch 0009). It lives on
 +             this page, not on the sync setup subpage: that subpage
@@ -41,13 +40,12 @@ index b330308..d737cfd 100644
 +        ` : ''}
 +
  <if expr="not is_chromeos">
-         ${this.signinAllowed_ ? html`
-           <cr-link-row id="manage-google-account"
+     ${this.signinAllowed_ ? html`
+       <cr-link-row id="manage-google-account" label="$i18n{manageGoogleAccount}"
 diff --git a/chrome/browser/resources/settings/people_page/people_page.ts b/chrome/browser/resources/settings/people_page/people_page.ts
-index 0dcc177..b93bb27 100644
 --- a/chrome/browser/resources/settings/people_page/people_page.ts
 +++ b/chrome/browser/resources/settings/people_page/people_page.ts
-@@ -22,7 +22,7 @@ import '../settings_page/settings_section.js';
+@@ -22,7 +22,7 @@
  
  import type {ProfileInfo} from '/shared/settings/people_page/profile_info_browser_proxy.js';
  import {ProfileInfoBrowserProxyImpl} from '/shared/settings/people_page/profile_info_browser_proxy.js';
@@ -56,7 +54,7 @@ index 0dcc177..b93bb27 100644
  import {SignedInState, StatusAction, SyncBrowserProxyImpl} from '/shared/settings/people_page/sync_browser_proxy.js';
  // <if expr="is_chromeos">
  import {convertImageSequenceToPng} from 'chrome://resources/ash/common/cr_picture/png.js';
-@@ -50,6 +50,13 @@ import {AccountManagerBrowserProxyImpl} from './account_manager_browser_proxy.js
+@@ -50,6 +50,13 @@
  import {getCss} from './people_page.css.js';
  import {getHtml} from './people_page.html.js';
  
@@ -70,7 +68,7 @@ index 0dcc177..b93bb27 100644
  export interface SettingsPeoplePageElement {
    $: {
      // <if expr="not is_chromeos">
-@@ -134,6 +141,10 @@ export class SettingsPeoplePageElement extends SettingsPeoplePageElementBase {
+@@ -134,6 +141,10 @@
  
        replaceSyncPromosWithSignInPromos_: {type: Boolean},
  
@@ -81,17 +79,17 @@ index 0dcc177..b93bb27 100644
        // <if expr="not is_chromeos">
        shouldShowGoogleAccount_: {type: Boolean},
        showImportDataDialog_: {type: Boolean},
-@@ -154,6 +165,9 @@ export class SettingsPeoplePageElement extends SettingsPeoplePageElementBase {
+@@ -156,6 +167,9 @@
    protected accessor profileName_: string = '';
-   protected accessor replaceSyncPromosWithSignInPromos_: boolean =
+   private accessor replaceSyncPromosWithSignInPromos_: boolean =
        loadTimeData.getBoolean('replaceSyncPromosWithSignInPromos');
 +  // Lumo: Sync self-test state (Lumo patch 0009).
 +  protected accessor lumoSyncTestRunning_: boolean = false;
 +  protected accessor lumoSyncTestRows_: LumoSyncTestRow[] = [];
    protected accessor primaryAccountName_: string = '';
-   protected accessor primaryAccountEmail_: string = '';
+   private accessor primaryAccountEmail_: string = '';
    protected accessor primaryAccountIconUrl_: string = '';
-@@ -418,6 +432,83 @@ export class SettingsPeoplePageElement extends SettingsPeoplePageElementBase {
+@@ -420,6 +434,83 @@
           this.syncStatus.signedInState !== SignedInState.SYNCING);
    }
  
@@ -176,10 +174,9 @@ index 0dcc177..b93bb27 100644
      if (this.syncStatus && this.syncStatus.statusText) {
        if (this.syncStatus.statusAction === StatusAction.ENTER_PASSPHRASE) {
 diff --git a/chrome/browser/resources/settings_shared/people_page/sync_browser_proxy.ts b/chrome/browser/resources/settings_shared/people_page/sync_browser_proxy.ts
-index 3ee5452..a977624 100644
 --- a/chrome/browser/resources/settings_shared/people_page/sync_browser_proxy.ts
 +++ b/chrome/browser/resources/settings_shared/people_page/sync_browser_proxy.ts
-@@ -34,6 +34,25 @@ export enum SignedInState {
+@@ -34,6 +34,25 @@
  /**
   * @see chrome/browser/ui/webui/settings/people_handler.cc
   */
@@ -205,20 +202,20 @@ index 3ee5452..a977624 100644
  export interface SyncStatus {
    statusAction?: StatusAction;
    disabled?: boolean;
-@@ -308,6 +327,12 @@ export interface SyncBrowserProxy {
-    */
+@@ -309,6 +328,12 @@
    getSyncStatus(): Promise<SyncStatus>;
  
-+  /**
+   /**
 +   * Lumo: runs the Sync self-test in the browser and resolves
 +   * with the check results (Lumo patch 0009).
 +   */
 +  lumoSyncTest(): Promise<LumoSyncTestResult>;
 +
-   /**
++  /**
     * Gets a list of stored accounts.
     */
-@@ -448,6 +473,10 @@ export class SyncBrowserProxyImpl implements SyncBrowserProxy {
+   getStoredAccounts(): Promise<StoredAccount[]>;
+@@ -448,6 +473,10 @@
      return sendWithPromise<SyncStatus>('SyncSetupGetSyncStatus');
    }
  
@@ -230,7 +227,6 @@ index 3ee5452..a977624 100644
      return sendWithPromise<StoredAccount[]>('SyncSetupGetStoredAccounts');
    }
 diff --git a/chrome/browser/ui/webui/settings/people_handler.cc b/chrome/browser/ui/webui/settings/people_handler.cc
-index 1169a40..806ca1b 100644
 --- a/chrome/browser/ui/webui/settings/people_handler.cc
 +++ b/chrome/browser/ui/webui/settings/people_handler.cc
 @@ -2,6 +2,7 @@
@@ -249,7 +245,7 @@ index 1169a40..806ca1b 100644
  #include "base/strings/utf_string_conversions.h"
  #include "base/values.h"
  #include "build/build_config.h"
-@@ -53,6 +55,7 @@
+@@ -51,6 +53,7 @@
  #include "chrome/common/pref_names.h"
  #include "chrome/common/url_constants.h"
  #include "chrome/common/webui_url_constants.h"
@@ -257,7 +253,7 @@ index 1169a40..806ca1b 100644
  #include "components/prefs/pref_change_registrar.h"
  #include "components/prefs/pref_service.h"
  #include "components/signin/core/browser/signin_error_controller.h"
-@@ -69,6 +72,7 @@
+@@ -67,6 +70,7 @@
  #include "components/sync/base/features.h"
  #include "components/sync/base/passphrase_enums.h"
  #include "components/sync/base/user_selectable_type.h"
@@ -265,15 +261,15 @@ index 1169a40..806ca1b 100644
  #include "components/sync/service/sync_service.h"
  #include "components/sync/service/sync_service_utils.h"
  #include "components/sync/service/sync_user_settings.h"
-@@ -76,6 +80,7 @@
+@@ -74,6 +78,7 @@
  #include "content/public/browser/render_view_host.h"
  #include "content/public/browser/web_contents.h"
- #include "content/public/browser/web_contents_delegate.h"
-+#include "google_apis/google_api_keys.h"
  #include "google_apis/gaia/gaia_auth_util.h"
++#include "google_apis/google_api_keys.h"
  #include "third_party/skia/include/core/SkBitmap.h"
  #include "ui/base/l10n/l10n_util.h"
-@@ -353,6 +358,11 @@ void PeopleHandler::RegisterMessages() {
+ #include "ui/base/webui/web_ui_util.h"
+@@ -350,6 +355,11 @@
        "SyncSetupGetSyncStatus",
        base::BindRepeating(&PeopleHandler::HandleGetSyncStatus,
                            base::Unretained(this)));
@@ -285,7 +281,7 @@ index 1169a40..806ca1b 100644
    web_ui()->RegisterMessageCallback(
        "SyncPrefsDispatch",
        base::BindRepeating(&PeopleHandler::HandleSyncPrefsDispatch,
-@@ -479,6 +489,14 @@ void PeopleHandler::OnJavascriptAllowed() {
+@@ -476,6 +486,14 @@
  }
  
  void PeopleHandler::OnJavascriptDisallowed() {
@@ -300,7 +296,7 @@ index 1169a40..806ca1b 100644
    profile_pref_registrar_.reset();
    identity_manager_observation_.Reset();
    sync_service_observation_.Reset();
-@@ -1020,6 +1038,224 @@ void PeopleHandler::HandleGetSyncStatus(const base::ListValue& args) {
+@@ -1018,6 +1036,224 @@
    ResolveJavascriptCallback(callback_id, GetSyncStatusDictionary());
  }
  
@@ -525,7 +521,7 @@ index 1169a40..806ca1b 100644
  void PeopleHandler::HandleSyncPrefsDispatch(const base::ListValue& args) {
    AllowJavascript();
    PushSyncPrefs();
-@@ -1151,6 +1387,19 @@ void PeopleHandler::OnPrimaryAccountChanged(
+@@ -1136,6 +1372,19 @@
  }
  
  void PeopleHandler::OnStateChanged(syncer::SyncService* sync_service) {
@@ -546,18 +542,17 @@ index 1169a40..806ca1b 100644
    UpdateStoredAccounts();
    // TODO(crbug.com/40140566): Re-evaluate marking sync as configuring here,
 diff --git a/chrome/browser/ui/webui/settings/people_handler.h b/chrome/browser/ui/webui/settings/people_handler.h
-index baac6f2..1aaa0e2 100644
 --- a/chrome/browser/ui/webui/settings/people_handler.h
 +++ b/chrome/browser/ui/webui/settings/people_handler.h
-@@ -23,6 +23,7 @@
+@@ -22,6 +22,7 @@
  #include "components/sync/service/sync_service.h"
  #include "components/sync/service/sync_service_observer.h"
  #include "content/public/browser/web_contents_observer.h"
 +#include "url/gurl.h"
  
- class LoginUIService;
  enum class ChromeSigninUserChoice;
-@@ -229,6 +230,24 @@ class PeopleHandler : public SettingsPageUIHandler,
+ 
+@@ -220,6 +221,24 @@
    void HandleSyncShowBookmarkLimitExceededHelp(const base::ListValue& args);
    void HandleGetSyncStatus(const base::ListValue& args);
  
@@ -582,7 +577,7 @@ index baac6f2..1aaa0e2 100644
  #if !BUILDFLAG(IS_CHROMEOS)
    // Displays the GAIA login form.
    void DisplayGaiaLogin(signin_metrics::AccessPoint access_point);
-@@ -321,6 +340,15 @@ class PeopleHandler : public SettingsPageUIHandler,
+@@ -312,6 +331,15 @@
                            ProfileAttributesStorage::Observer>
        profile_attributes_observation_{this};
  

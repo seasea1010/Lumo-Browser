@@ -1,8 +1,7 @@
 diff --git a/chrome/app/chrome_command_ids.h b/chrome/app/chrome_command_ids.h
-index 52d3f34..0b29a33 100644
 --- a/chrome/app/chrome_command_ids.h
 +++ b/chrome/app/chrome_command_ids.h
-@@ -299,6 +299,12 @@
+@@ -291,6 +291,12 @@
  // Lumo: capture a full-page screenshot of the active tab
  // (Lumo patch 0017).
  #define IDC_LUMO_FULL_PAGE_SCREENSHOT 40307
@@ -16,10 +15,9 @@ index 52d3f34..0b29a33 100644
  // Spell-check
  #define IDC_SPELLCHECK_SUGGESTION_0     41000
 diff --git a/chrome/app/generated_resources.grd b/chrome/app/generated_resources.grd
-index cae4dad..aeb20e2 100644
 --- a/chrome/app/generated_resources.grd
 +++ b/chrome/app/generated_resources.grd
-@@ -19163,6 +19163,12 @@ Please help our engineers fix this problem. Tell us what happened right before y
+@@ -17857,6 +17857,12 @@
      <message name="IDS_LUMO_FULL_PAGE_SCREENSHOT" desc="App menu item that saves a full-page screenshot of the active tab to the downloads folder.">
        ページ全体のスクリーンショットを保存
      </message>
@@ -33,39 +31,37 @@ index cae4dad..aeb20e2 100644
        Thorium プロファイルで起動するメニュー項目を表示
      </message>
 diff --git a/chrome/browser/ui/browser_command_controller.cc b/chrome/browser/ui/browser_command_controller.cc
-index ce74ee5..6ed07b0 100644
 --- a/chrome/browser/ui/browser_command_controller.cc
 +++ b/chrome/browser/ui/browser_command_controller.cc
-@@ -32,6 +32,9 @@
- #include "base/task/thread_pool.h"
+@@ -34,6 +34,9 @@
+ #include "base/notimplemented.h"
+ #include "base/strings/strcat.h"
  #include "base/time/time.h"
- #include "base/values.h"
 +// Lumo (patch 0018): kept next to the base block; the tab group
 +// save/restore code below uses the UTF conversion helpers.
 +#include "base/strings/utf_string_conversions.h"
  #include "build/branding_buildflags.h"
  #include "build/build_config.h"
  #include "chrome/app/chrome_command_ids.h"
-@@ -99,6 +102,7 @@
+@@ -106,6 +109,7 @@
+ #include "chrome/browser/ui/tabs/features.h"
  #include "chrome/browser/ui/tabs/split_tab_metrics.h"
- #include "chrome/browser/ui/tabs/tab_change_type.h"
  #include "chrome/browser/ui/tabs/tab_model.h"
 +#include "chrome/browser/ui/tabs/tab_group_model.h"
  #include "chrome/browser/ui/tabs/tab_strip_model.h"
  #include "chrome/browser/ui/tabs/tab_strip_user_gesture_details.h"
  #include "chrome/browser/ui/tabs/vertical_tab_strip_state_controller.h"
-@@ -142,7 +146,10 @@
- #include "components/signin/public/base/signin_pref_names.h"
+@@ -149,6 +153,9 @@
  #include "components/signin/public/identity_manager/identity_manager.h"
  #include "components/skills/features.h"
+ #include "components/subscription_eligibility/ai_subscription_tier_names.h"
 +#include "components/tab_groups/tab_group_color.h"
- #include "components/tab_groups/tab_group_id.h"
 +#include "components/tab_groups/tab_group_visual_data.h"
 +#include "components/tabs/public/tab_group.h"
+ #include "components/tab_groups/tab_group_id.h"
  #include "components/tabs/public/tab_interface.h"
  #include "components/translate/core/browser/translate_manager.h"
- #include "components/zoom/zoom_controller.h"
-@@ -1765,6 +1772,86 @@ void BrowserCommandController::HandleCommandWithDisposition(
+@@ -1946,6 +1953,86 @@
        }
        break;
      }
@@ -152,8 +148,8 @@ index ce74ee5..6ed07b0 100644
      case IDC_OPEN_GLIC: {
        auto* service =
            glic::GlicKeyedServiceFactory::GetGlicKeyedService(profile());
-@@ -1780,6 +1867,87 @@ void BrowserCommandController::HandleCommandWithDisposition(
-   }
+@@ -1962,6 +2049,87 @@
+   // LINT.ThenChange(//chrome/browser/ui/actions/chrome_action_id.h)
  }
  
 +void BrowserCommandController::OnLumoTabGroupsFileLoaded(
@@ -240,7 +236,7 @@ index ce74ee5..6ed07b0 100644
  void BrowserCommandController::AddCommandObserver(int id,
                                                    CommandObserver* observer) {
    command_updater_->AddCommandObserver(id, observer);
-@@ -2047,6 +2215,15 @@ void BrowserCommandController::InitCommandState() {
+@@ -2246,6 +2414,15 @@
    command_updater_->UpdateCommandEnabled(
        IDC_LUMO_FULL_PAGE_SCREENSHOT,
        base::FeatureList::IsEnabled(features::kLumoFullPageScreenshot));
@@ -255,9 +251,8 @@ index ce74ee5..6ed07b0 100644
 +      base::FeatureList::IsEnabled(features::kLumoTabGroupSessionSave));
    command_updater_->UpdateCommandEnabled(IDC_FIND_AND_EDIT_MENU, true);
    command_updater_->UpdateCommandEnabled(IDC_SAVE_AND_SHARE_MENU, true);
-   command_updater_->UpdateCommandEnabled(IDC_SHOW_READING_MODE_SIDE_PANEL,
+   command_updater_->UpdateCommandEnabled(IDC_SHOW_READING_MODE, true);
 diff --git a/chrome/browser/ui/browser_command_controller.h b/chrome/browser/ui/browser_command_controller.h
-index 4efab78..0f2c868 100644
 --- a/chrome/browser/ui/browser_command_controller.h
 +++ b/chrome/browser/ui/browser_command_controller.h
 @@ -7,6 +7,7 @@
@@ -268,7 +263,7 @@ index 4efab78..0f2c868 100644
  
  #include "base/containers/flat_map.h"
  #include "base/memory/raw_ptr.h"
-@@ -174,6 +175,12 @@ class BrowserCommandController : public CommandUpdater,
+@@ -189,6 +190,12 @@
    // Initialize state for all browser commands.
    void InitCommandState();
  
@@ -282,10 +277,9 @@ index 4efab78..0f2c868 100644
    void UpdateCommandsForIncognitoAvailability();
  
 diff --git a/chrome/browser/ui/toolbar/app_menu_model.cc b/chrome/browser/ui/toolbar/app_menu_model.cc
-index 7229584..65bc947 100644
 --- a/chrome/browser/ui/toolbar/app_menu_model.cc
 +++ b/chrome/browser/ui/toolbar/app_menu_model.cc
-@@ -2231,6 +2231,17 @@ void AppMenuModel::Build() {
+@@ -2278,6 +2278,17 @@
                          IDS_LUMO_FULL_PAGE_SCREENSHOT);
    }
  

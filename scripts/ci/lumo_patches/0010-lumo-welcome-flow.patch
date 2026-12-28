@@ -281,7 +281,7 @@ index b9edc15..2b96aae 100644
 @@ -83,6 +87,8 @@ export class SignInPromoRefreshElement extends SignInPromoRefreshElementBase {
        loadTimeData.getBoolean('disableAnimations') ||
        !loadTimeData.getBoolean('isFirstRunDesktopRevampEnabled');
-   protected accessor isDarkMode_: boolean;
+   private accessor isDarkMode_: boolean;
 +  // Lumo: the welcome flow starts on the welcome screen.
 +  protected accessor lumoStep_: number = 0;
    private accessor anyButtonClicked_: boolean = false;

@@ -93,7 +93,7 @@ new file mode 100644
 index 0000000..0000000
 --- /dev/null
 +++ b/chrome/browser/lumo/lumo_extension_update_notifier.h
-@@ -100,0 +100,143 @@
+@@ -100,0 +100,150 @@
 +// Copyright 2026 seasea1010
 +// Use of this source code is governed by a BSD-style license that can be
 +// found in the LICENSE file.
@@ -152,6 +152,13 @@ index 0000000..0000000
 +// missing at update time still yields an update notification with
 +// the new version, just without the old version or a permission
 +// diff.
++//
++// Known limit (security plan A4, accepted for now): snapshots are
++// in-memory only, so this notifies about updates applied while
++// the browser is running. An update applied while Lumo was
++// closed is folded into the initial scan at next start and is
++// not notified. Persisting the snapshot in a pref is the planned
++// second batch.
 +class LumoExtensionUpdateNotifier
 +    : public KeyedService,
 +      public extensions::ExtensionRegistryObserver {

@@ -1,8 +1,7 @@
 diff --git a/chrome/app/settings_strings.grdp b/chrome/app/settings_strings.grdp
-index 0000000..0000000 100644
 --- a/chrome/app/settings_strings.grdp
 +++ b/chrome/app/settings_strings.grdp
-@@ -100,6 +100,42 @@
+@@ -4434,6 +4434,42 @@
      <message name="IDS_SETTINGS_LUMO_MONITOR_DEBUG_LOG_LABEL" desc="Label for the debug log tail on the Lumo Monitor settings page (Lumo patch 0022, #57)">
        デバッグログ（末尾）
      </message>
@@ -19,7 +18,7 @@ index 0000000..0000000 100644
 +      サイトアクセス制限を有効にする
 +    </message>
 +    <message name="IDS_SETTINGS_LUMO_SITE_BLOCK_ENABLED_DESC" desc="Description of the on/off toggle on the Lumo site access restriction settings page (Lumo patch 0062)">
-+      下の一覧にあるドメイン（サブドメインを含む）は、ここで解除するまで開けなくなります。変更はすぐに反映され、このプロファイルにだけ効きます。
++      下の一覧にあるドメイン（サブドメインを含む）は、ここで解除するまで開けなくなります。これは自分で外せる自己制限です。シークレットウィンドウ・別のプロファイル・IPアドレス直打ちでは止まらず、完全なアクセス制御ではありません。変更はすぐに反映され、このプロファイルにだけ効きます。
 +    </message>
 +    <message name="IDS_SETTINGS_LUMO_SITE_BLOCK_ADD_LABEL" desc="Label of the domain input on the Lumo site access restriction settings page (Lumo patch 0062)">
 +      ブロックするドメイン
@@ -46,14 +45,12 @@ index 0000000..0000000 100644
        更新
      </message>
 diff --git a/chrome/common/pref_names.h b/chrome/common/pref_names.h
-index 0000000..0000000 100644
 --- a/chrome/common/pref_names.h
 +++ b/chrome/common/pref_names.h
-@@ -100,6 +100,15 @@
- // collapsed to its narrow strip.
+@@ -69,6 +69,15 @@
  inline constexpr char kLumoSidebarBarCollapsed[] =
      "lumo.sidebar.bar_collapsed";
-+
+ 
 +// Lumo site access restriction (patch 0062): when enabled, the
 +// domains in kLumoSiteBlockDomains (subdomains included) cannot
 +// be opened until removed on the Lumo site-block settings page.
@@ -62,14 +59,14 @@ index 0000000..0000000 100644
 +    "lumo.site_block.enabled";
 +inline constexpr char kLumoSiteBlockDomains[] =
 +    "lumo.site_block.domains";
- 
++
  // Lumo NTP customization (patches 0050-0052, task 38): the whole
  // new-tab customization as one dictionary pref (JSON-shaped; see
+ // lumo_ntp_config.h for the schema). A single dictionary keeps the
 diff --git a/chrome/browser/ui/browser_ui_prefs.cc b/chrome/browser/ui/browser_ui_prefs.cc
-index 0000000..0000000 100644
 --- a/chrome/browser/ui/browser_ui_prefs.cc
 +++ b/chrome/browser/ui/browser_ui_prefs.cc
-@@ -100,6 +100,12 @@
+@@ -353,6 +353,12 @@
    // Lumo GitHub extension updater (patch 0048, task 36).
    registry->RegisterDictionaryPref(prefs::kLumoGithubExtensions);
    registry->RegisterBooleanPref(prefs::kWebAppCreateOnDesktop, true);
@@ -83,10 +80,9 @@ index 0000000..0000000 100644
    registry->RegisterBooleanPref(prefs::kWebAppCreateInQuickLaunchBar, true);
    registry->RegisterBooleanPref(
 diff --git a/chrome/browser/BUILD.gn b/chrome/browser/BUILD.gn
-index 0000000..0000000 100644
 --- a/chrome/browser/BUILD.gn
 +++ b/chrome/browser/BUILD.gn
-@@ -100,6 +100,8 @@
+@@ -1040,6 +1040,8 @@
      "lumo/lumo_upgrade_welcome.cc",
      "lumo/lumo_upgrade_welcome.h",
      "memory_details.cc",
@@ -97,10 +93,9 @@ index 0000000..0000000 100644
      "process_resource_usage.cc",
 diff --git a/chrome/browser/lumo/lumo_site_block.h b/chrome/browser/lumo/lumo_site_block.h
 new file mode 100644
-index 0000000..0000000
 --- /dev/null
 +++ b/chrome/browser/lumo/lumo_site_block.h
-@@ -100,0 +100,88 @@
+@@ -0,0 +1,88 @@
 +// Copyright 2026 seasea1010
 +// Use of this source code is governed by a BSD-style license that can be
 +// found in the LICENSE file.
@@ -191,10 +186,9 @@ index 0000000..0000000
 +#endif  // CHROME_BROWSER_LUMO_LUMO_SITE_BLOCK_H_
 diff --git a/chrome/browser/lumo/lumo_site_block.cc b/chrome/browser/lumo/lumo_site_block.cc
 new file mode 100644
-index 0000000..0000000
 --- /dev/null
 +++ b/chrome/browser/lumo/lumo_site_block.cc
-@@ -100,0 +100,289 @@
+@@ -0,0 +1,289 @@
 +// Copyright 2026 seasea1010
 +// Use of this source code is governed by a BSD-style license that can be
 +// found in the LICENSE file.
@@ -485,10 +479,9 @@ index 0000000..0000000
 +
 +}  // namespace lumo::site_block
 diff --git a/chrome/browser/chrome_content_browser_client.cc b/chrome/browser/chrome_content_browser_client.cc
-index 0000000..0000000 100644
 --- a/chrome/browser/chrome_content_browser_client.cc
 +++ b/chrome/browser/chrome_content_browser_client.cc
-@@ -100,6 +100,7 @@
+@@ -118,6 +118,7 @@
  #include "chrome/browser/language_detection/language_detection_model_service_factory.h"
  #include "chrome/browser/lifetime/browser_shutdown.h"
  #include "chrome/browser/loader/keep_alive_request_tracker.h"
@@ -496,7 +489,7 @@ index 0000000..0000000 100644
  #include "chrome/browser/media/audio_service_util.h"
  #include "chrome/browser/media/autoplay_policy_status_observer.h"
  #include "chrome/browser/media/media_engagement_service.h"
-@@ -100,6 +100,11 @@
+@@ -5839,6 +5840,11 @@
  void ChromeContentBrowserClient::CreateThrottlesForNavigation(
      content::NavigationThrottleRegistry& registry) {
    CreateAndAddChromeThrottlesForNavigation(registry);
@@ -508,11 +501,10 @@ index 0000000..0000000 100644
  }
  
  void ChromeContentBrowserClient::CreateThrottlesForCommitWithoutUrlLoader(
-@@ -100,6 +100,15 @@
- 
+@@ -6325,6 +6331,15 @@
    ChromeNavigationUIData* chrome_navigation_ui_data =
        static_cast<ChromeNavigationUIData*>(navigation_ui_data);
-+
+ 
 +  // Lumo (patch 0062): cancel subresource requests to blocked
 +  // domains too, not just navigations. Null (no throttle) when
 +  // the profile blocks nothing.
@@ -521,13 +513,13 @@ index 0000000..0000000 100644
 +      site_block_throttle) {
 +    result.push_back(std::move(site_block_throttle));
 +  }
- 
++
  #if BUILDFLAG(SAFE_BROWSING_AVAILABLE)
    if (auto safe_browsing_throttle = MaybeCreateSafeBrowsingURLLoaderThrottle(
-@@ -100,6 +100,15 @@
-   DCHECK(browser_context);
+           request, browser_context, wc_getter, frame_tree_node_id,
+@@ -6448,6 +6463,15 @@
    Profile* profile = Profile::FromBrowserContext(browser_context);
-   DCHECK(profile);
+   CHECK(profile, base::NotFatalUntil::M163);
  
 +  // Lumo (patch 0062): keepalive requests (fetch with keepalive,
 +  // sendBeacon) get their throttles here instead of
@@ -540,11 +532,11 @@ index 0000000..0000000 100644
 +
  #if BUILDFLAG(IS_ANDROID)
    auto [client_data_header, unused_is_custom_tab] =
+       GetClientDataHeader(frame_tree_node_id);
 diff --git a/chrome/browser/resources/settings/BUILD.gn b/chrome/browser/resources/settings/BUILD.gn
-index 0000000..0000000 100644
 --- a/chrome/browser/resources/settings/BUILD.gn
 +++ b/chrome/browser/resources/settings/BUILD.gn
-@@ -100,6 +100,9 @@
+@@ -292,6 +292,9 @@
      "lumo_monitor_page/lumo_monitor_page.html.ts",
      "lumo_monitor_page/lumo_monitor_page.ts",
      "metrics_browser_proxy.ts",
@@ -554,20 +546,19 @@ index 0000000..0000000 100644
      "on_startup_page/on_startup_browser_proxy.ts",
      "on_startup_page/on_startup_page.html.ts",
      "on_startup_page/on_startup_page.ts",
-@@ -100,6 +100,7 @@
+@@ -703,6 +706,7 @@
      "lumo_hub_page/lumo_hub_page.css",
      "lumo_monitor_page/lumo_monitor_page.css",
      "on_startup_page/startup_url_entry.css",
 +    "lumo_site_block_page/lumo_site_block_page.css",
      "on_startup_page/startup_urls_page.css",
      "people_page/account_page.css",
-     "people_page/google_services_page.css",
+     "people_page/device_tab_visibility_page.css",
 diff --git a/chrome/browser/resources/settings/lumo_site_block_page/lumo_site_block_browser_proxy.ts b/chrome/browser/resources/settings/lumo_site_block_page/lumo_site_block_browser_proxy.ts
 new file mode 100644
-index 0000000..0000000
 --- /dev/null
 +++ b/chrome/browser/resources/settings/lumo_site_block_page/lumo_site_block_browser_proxy.ts
-@@ -100,0 +100,62 @@
+@@ -0,0 +1,62 @@
 +// Copyright 2026 seasea1010
 +// Use of this source code is governed by a BSD-style license that can be
 +// found in the LICENSE file.
@@ -632,10 +623,9 @@ index 0000000..0000000
 +let instance: LumoSiteBlockBrowserProxy|null = null;
 diff --git a/chrome/browser/resources/settings/lumo_site_block_page/lumo_site_block_page.html.ts b/chrome/browser/resources/settings/lumo_site_block_page/lumo_site_block_page.html.ts
 new file mode 100644
-index 0000000..0000000
 --- /dev/null
 +++ b/chrome/browser/resources/settings/lumo_site_block_page/lumo_site_block_page.html.ts
-@@ -100,0 +100,60 @@
+@@ -0,0 +1,60 @@
 +// Copyright 2026 seasea1010
 +// Use of this source code is governed by a BSD-style license that can be
 +// found in the LICENSE file.
@@ -698,10 +688,9 @@ index 0000000..0000000
 +}
 diff --git a/chrome/browser/resources/settings/lumo_site_block_page/lumo_site_block_page.ts b/chrome/browser/resources/settings/lumo_site_block_page/lumo_site_block_page.ts
 new file mode 100644
-index 0000000..0000000
 --- /dev/null
 +++ b/chrome/browser/resources/settings/lumo_site_block_page/lumo_site_block_page.ts
-@@ -100,0 +100,140 @@
+@@ -0,0 +1,140 @@
 +// Copyright 2026 seasea1010
 +// Use of this source code is governed by a BSD-style license that can be
 +// found in the LICENSE file.
@@ -844,10 +833,9 @@ index 0000000..0000000
 +    SettingsLumoSiteBlockPageElement);
 diff --git a/chrome/browser/resources/settings/lumo_site_block_page/lumo_site_block_page.css b/chrome/browser/resources/settings/lumo_site_block_page/lumo_site_block_page.css
 new file mode 100644
-index 0000000..0000000
 --- /dev/null
 +++ b/chrome/browser/resources/settings/lumo_site_block_page/lumo_site_block_page.css
-@@ -100,0 +100,22 @@
+@@ -0,0 +1,22 @@
 +/* Copyright 2026 seasea1010
 + * Use of this source code is governed by a BSD-style license that can be
 + * found in the LICENSE file. */
@@ -871,10 +859,9 @@ index 0000000..0000000
 +  padding: 6px 8px;
 +}
 diff --git a/chrome/browser/resources/settings/lumo_hub_page/lumo_hub_page.html.ts b/chrome/browser/resources/settings/lumo_hub_page/lumo_hub_page.html.ts
-index 0000000..0000000 100644
 --- a/chrome/browser/resources/settings/lumo_hub_page/lumo_hub_page.html.ts
 +++ b/chrome/browser/resources/settings/lumo_hub_page/lumo_hub_page.html.ts
-@@ -100,5 +100,9 @@
+@@ -17,5 +17,9 @@
        sub-label="$i18n{lumoHubFontDesc}"
        @click="${this.onFontClick_}">
    </cr-link-row>
@@ -885,10 +872,9 @@ index 0000000..0000000 100644
  </settings-section><!--_html_template_end_-->`;
  }
 diff --git a/chrome/browser/resources/settings/lumo_hub_page/lumo_hub_page.ts b/chrome/browser/resources/settings/lumo_hub_page/lumo_hub_page.ts
-index 0000000..0000000 100644
 --- a/chrome/browser/resources/settings/lumo_hub_page/lumo_hub_page.ts
 +++ b/chrome/browser/resources/settings/lumo_hub_page/lumo_hub_page.ts
-@@ -100,6 +100,11 @@
+@@ -46,6 +46,11 @@
      Router.getInstance().navigateTo(
          Router.getInstance().getRoutes().LUMO_FONT);
    }
@@ -901,39 +887,36 @@ index 0000000..0000000 100644
  
  declare global {
 diff --git a/chrome/browser/resources/settings/route.ts b/chrome/browser/resources/settings/route.ts
-index 0000000..0000000 100644
 --- a/chrome/browser/resources/settings/route.ts
 +++ b/chrome/browser/resources/settings/route.ts
-@@ -100,6 +100,12 @@
-   if (!loadTimeData.getBoolean('searchSettingsUpdate')) {
+@@ -212,6 +212,12 @@
      r.SEARCH_ENGINES = r.SEARCH.createChild('/searchEngines');
    }
-+
+ 
 +  // Lumo site access restriction page (Lumo patch 0062): a BASIC
 +  // section like the Monitor/font pages, reached from the hub.
 +  r.LUMO_SITE_BLOCK = r.BASIC.createSection(
 +      '/lumoSiteBlock', 'lumoSiteBlock',
 +      loadTimeData.getString('lumoSiteBlockPageTitle'));
- 
++
    const visibility = pageVisibility || {};
  
+   if (isSettingsRefresh2026Enabled) {
 diff --git a/chrome/browser/resources/settings/router.ts b/chrome/browser/resources/settings/router.ts
-index 0000000..0000000 100644
 --- a/chrome/browser/resources/settings/router.ts
 +++ b/chrome/browser/resources/settings/router.ts
-@@ -100,6 +100,7 @@
+@@ -46,6 +46,7 @@
    LUMO_FONT: Route;
    LUMO_MONITOR: Route;
    MANAGE_PROFILE: Route;
 +  LUMO_SITE_BLOCK: Route;
    OFFER_WRITING_HELP: Route;
-   ON_STARTUP: Route;
-   PASSKEYS: Route;
+   // <if expr="_google_chrome">
+   ON_DEVICE_AI: Route;
 diff --git a/chrome/browser/resources/settings/settings.ts b/chrome/browser/resources/settings/settings.ts
-index 0000000..0000000 100644
 --- a/chrome/browser/resources/settings/settings.ts
 +++ b/chrome/browser/resources/settings/settings.ts
-@@ -100,6 +100,9 @@
+@@ -51,6 +51,9 @@
  export {SettingsLumoMonitorPageElement} from './lumo_monitor_page/lumo_monitor_page.js';
  export {LumoMonitorBrowserProxyImpl} from './lumo_monitor_page/lumo_monitor_browser_proxy.js';
  export type {LumoMonitorInfo, LumoMonitorBrowserProxy} from './lumo_monitor_page/lumo_monitor_browser_proxy.js';
@@ -941,13 +924,12 @@ index 0000000..0000000 100644
 +export {LumoSiteBlockBrowserProxyImpl} from './lumo_site_block_page/lumo_site_block_browser_proxy.js';
 +export type {LumoSiteBlockInfo, LumoSiteBlockBrowserProxy} from './lumo_site_block_page/lumo_site_block_browser_proxy.js';
  export {ControlledRadioButtonElement} from './controls/controlled_radio_button.js';
+ export {DEFAULT_CHECKED_VALUE, DEFAULT_UNCHECKED_VALUE} from './controls/settings_boolean_control_mixin.js';
  export {SettingsDropdownMenuElement} from './controls/settings_dropdown_menu.js';
- export {SettingsRadioGroupElement} from './controls/settings_radio_group.js';
 diff --git a/chrome/browser/resources/settings/settings_main/settings_main.ts b/chrome/browser/resources/settings/settings_main/settings_main.ts
-index 0000000..0000000 100644
 --- a/chrome/browser/resources/settings/settings_main/settings_main.ts
 +++ b/chrome/browser/resources/settings/settings_main/settings_main.ts
-@@ -100,6 +100,7 @@
+@@ -17,6 +17,7 @@
  import '../lumo_hub_page/lumo_hub_page.js';
  import '../lumo_monitor_page/lumo_monitor_page.js';
  import '../on_startup_page/on_startup_page.js';
@@ -955,31 +937,10 @@ index 0000000..0000000 100644
  import '../people_page/people_page_index.js';
  import '../performance_page/performance_page_index.js';
  import '../privacy_page/privacy_page_index.js';
-diff --git a/chrome/browser/resources/settings/settings_main/settings_main.html b/chrome/browser/resources/settings/settings_main/settings_main.html
-index 0000000..0000000 100644
---- a/chrome/browser/resources/settings/settings_main/settings_main.html
-+++ b/chrome/browser/resources/settings/settings_main/settings_main.html
-@@ -100,6 +100,15 @@
-     </template>
-   </div>
- 
-+  <div slot="view" id="lumoSiteBlock">
-+    <template is="dom-if" if="[[renderPlugin_(
-+        routes_.LUMO_SITE_BLOCK, lastRoute_, inSearchMode_)]]">
-+      <settings-lumo-site-block-page role="main"
-+          class="cr-centered-card-container">
-+      </settings-lumo-site-block-page>
-+    </template>
-+  </div>
-+
-   <div slot="view" id="lumo">
-     <template is="dom-if" if="[[renderPlugin_(
-         routes_.LUMO, lastRoute_, inSearchMode_)]]">
 diff --git a/chrome/browser/ui/webui/settings/BUILD.gn b/chrome/browser/ui/webui/settings/BUILD.gn
-index 0000000..0000000 100644
 --- a/chrome/browser/ui/webui/settings/BUILD.gn
 +++ b/chrome/browser/ui/webui/settings/BUILD.gn
-@@ -100,6 +100,7 @@
+@@ -40,6 +40,7 @@
      "lumo_font_handler.h",
      "lumo_monitor_handler.h",
      "metrics_reporting_handler.h",
@@ -987,7 +948,7 @@ index 0000000..0000000 100644
      "omnibox_everywhere_settings_handler.h",
      "on_startup_handler.h",
      "password_manager_handler.h",
-@@ -100,6 +100,7 @@
+@@ -176,6 +177,7 @@
      "lumo_font_handler.cc",
      "lumo_monitor_handler.cc",
      "metrics_reporting_handler.cc",
@@ -997,10 +958,9 @@ index 0000000..0000000 100644
      "password_manager_handler.cc",
 diff --git a/chrome/browser/ui/webui/settings/lumo_site_block_handler.h b/chrome/browser/ui/webui/settings/lumo_site_block_handler.h
 new file mode 100644
-index 0000000..0000000
 --- /dev/null
 +++ b/chrome/browser/ui/webui/settings/lumo_site_block_handler.h
-@@ -100,0 +100,53 @@
+@@ -0,0 +1,53 @@
 +// Copyright 2026 seasea1010
 +// Use of this source code is governed by a BSD-style license that can be
 +// found in the LICENSE file.
@@ -1056,10 +1016,9 @@ index 0000000..0000000
 +#endif  // CHROME_BROWSER_UI_WEBUI_SETTINGS_LUMO_SITE_BLOCK_HANDLER_H_
 diff --git a/chrome/browser/ui/webui/settings/lumo_site_block_handler.cc b/chrome/browser/ui/webui/settings/lumo_site_block_handler.cc
 new file mode 100644
-index 0000000..0000000
 --- /dev/null
 +++ b/chrome/browser/ui/webui/settings/lumo_site_block_handler.cc
-@@ -100,0 +100,145 @@
+@@ -0,0 +1,153 @@
 +// Copyright 2026 seasea1010
 +// Use of this source code is governed by a BSD-style license that can be
 +// found in the LICENSE file.
@@ -1155,14 +1114,18 @@ index 0000000..0000000
 +
 +void LumoSiteBlockHandler::HandleGetInfo(const base::ListValue& args) {
 +  AllowJavascript();
-+  CHECK_EQ(1U, args.size());
++  if (args.size() != 1U) {
++    return;
++  }
 +  ResolveJavascriptCallback(args[0], base::Value(BuildInfo()));
 +}
 +
 +void LumoSiteBlockHandler::HandleSetEnabled(
 +    const base::ListValue& args) {
 +  AllowJavascript();
-+  CHECK_EQ(2U, args.size());
++  if (args.size() != 2U) {
++    return;
++  }
 +  if (std::optional<bool> enabled = args[1].GetIfBool()) {
 +    profile_->GetPrefs()->SetBoolean(prefs::kLumoSiteBlockEnabled,
 +                                     *enabled);
@@ -1173,7 +1136,9 @@ index 0000000..0000000
 +void LumoSiteBlockHandler::HandleAddDomain(
 +    const base::ListValue& args) {
 +  AllowJavascript();
-+  CHECK_EQ(2U, args.size());
++  if (args.size() != 2U) {
++    return;
++  }
 +  bool error = true;
 +  if (const std::string* raw = args[1].GetIfString()) {
 +    if (std::optional<std::string> domain =
@@ -1194,7 +1159,9 @@ index 0000000..0000000
 +void LumoSiteBlockHandler::HandleRemoveDomain(
 +    const base::ListValue& args) {
 +  AllowJavascript();
-+  CHECK_EQ(2U, args.size());
++  if (args.size() != 2U) {
++    return;
++  }
 +  if (const std::string* raw = args[1].GetIfString()) {
 +    std::vector<std::string> domains = StoredDomains(profile_);
 +    domains.erase(std::remove(domains.begin(), domains.end(), *raw),
@@ -1206,18 +1173,17 @@ index 0000000..0000000
 +
 +}  // namespace settings
 diff --git a/chrome/browser/ui/webui/settings/settings_ui.cc b/chrome/browser/ui/webui/settings/settings_ui.cc
-index 0000000..0000000 100644
 --- a/chrome/browser/ui/webui/settings/settings_ui.cc
 +++ b/chrome/browser/ui/webui/settings/settings_ui.cc
-@@ -100,6 +100,7 @@
+@@ -65,6 +65,7 @@
  #include "chrome/browser/ui/webui/settings/lumo_font_handler.h"
  #include "chrome/browser/ui/webui/settings/lumo_monitor_handler.h"
  #include "chrome/browser/ui/webui/settings/accessibility_main_handler.h"
 +#include "chrome/browser/ui/webui/settings/lumo_site_block_handler.h"
  #include "chrome/browser/ui/webui/settings/appearance_handler.h"
  #include "chrome/browser/ui/webui/settings/browser_lifetime_handler.h"
- #include "chrome/browser/ui/webui/settings/dictation_handler.h"
-@@ -100,6 +100,9 @@
+ #include "chrome/browser/ui/webui/settings/device_tab_visibility_handler.h"
+@@ -482,6 +483,9 @@
    AddSettingsPageUIHandler(
        std::make_unique<LumoMonitorHandler>(profile));
    AddSettingsPageUIHandler(std::make_unique<ResetSettingsHandler>(profile));
@@ -1228,10 +1194,9 @@ index 0000000..0000000 100644
    // Add a handler to provide pluralized strings.
    auto plural_string_handler = std::make_unique<PluralStringHandler>();
 diff --git a/chrome/browser/ui/webui/settings/settings_localized_strings_provider.cc b/chrome/browser/ui/webui/settings/settings_localized_strings_provider.cc
-index 0000000..0000000 100644
 --- a/chrome/browser/ui/webui/settings/settings_localized_strings_provider.cc
 +++ b/chrome/browser/ui/webui/settings/settings_localized_strings_provider.cc
-@@ -100,6 +100,30 @@
+@@ -363,6 +363,30 @@
         IDS_SETTINGS_LUMO_MONITOR_MILESTONE_LABEL},
        {"lumoMonitorDebugLogLabel",
         IDS_SETTINGS_LUMO_MONITOR_DEBUG_LOG_LABEL},
@@ -1263,16 +1228,18 @@ index 0000000..0000000 100644
         IDS_SETTINGS_LUMO_MONITOR_CRASH_LABEL},
        {"lumoMonitorRefresh", IDS_SETTINGS_LUMO_MONITOR_REFRESH},
 diff --git a/chrome/browser/resources/settings/lumo_font_page/lumo_font_page.ts b/chrome/browser/resources/settings/lumo_font_page/lumo_font_page.ts
-index 0000000..0000000 100644
 --- a/chrome/browser/resources/settings/lumo_font_page/lumo_font_page.ts
 +++ b/chrome/browser/resources/settings/lumo_font_page/lumo_font_page.ts
-@@ -100,4 +100,5 @@
+@@ -29,6 +29,7 @@
  import {LifetimeBrowserProxyImpl} from
      '/shared/settings/lifetime_browser_proxy.js';
  
 +import {getSearchManager} from '../search_settings.js';
  import {getCss} from './lumo_font_page.css.js';
-@@ -100,4 +100,12 @@
+ import {getHtml} from './lumo_font_page.html.js';
+ import type {LumoUiFontInfo} from './lumo_font_browser_proxy.js';
+@@ -96,6 +97,14 @@
+     }
      return this.info_.currentFont;
    }
 +
@@ -1285,17 +1252,20 @@ index 0000000..0000000 100644
 +  }
  }
  
+ declare global {
 diff --git a/chrome/browser/resources/settings/lumo_monitor_page/lumo_monitor_page.ts b/chrome/browser/resources/settings/lumo_monitor_page/lumo_monitor_page.ts
-index 0000000..0000000 100644
 --- a/chrome/browser/resources/settings/lumo_monitor_page/lumo_monitor_page.ts
 +++ b/chrome/browser/resources/settings/lumo_monitor_page/lumo_monitor_page.ts
-@@ -100,4 +100,5 @@
+@@ -25,6 +25,7 @@
  import {Router} from '../router.js';
  
  import {getCss} from './lumo_monitor_page.css.js';
 +import {getSearchManager} from '../search_settings.js';
  import {getHtml} from './lumo_monitor_page.html.js';
-@@ -100,4 +100,12 @@
+ import type {LumoMonitorInfo} from './lumo_monitor_browser_proxy.js';
+ import {LumoMonitorBrowserProxyImpl} from './lumo_monitor_browser_proxy.js';
+@@ -161,6 +162,14 @@
+     }
      return this.info_.debugLogTail.join('\n');
    }
 +
@@ -1308,3 +1278,4 @@ index 0000000..0000000 100644
 +  }
  }
  
+ declare global {

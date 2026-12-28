@@ -1,14 +1,30 @@
 diff --git a/chrome/app/generated_resources.grd b/chrome/app/generated_resources.grd
-index 5bd9413..7b020ff 100644
 --- a/chrome/app/generated_resources.grd
 +++ b/chrome/app/generated_resources.grd
-@@ -19160,6 +19160,12 @@ Please help our engineers fix this problem. Tell us what happened right before y
+@@ -17854,6 +17854,9 @@
      <message name="IDS_LUMO_LAUNCH_THORIUM_PROFILE" desc="App menu item that launches Lumo with the original Thorium user profile data directory.">
        もともとのThoriumのユーザープロファイルデータの保存場所から起動
      </message>
 +    <message name="IDS_CHROMELABS_LUMO_LAUNCH_THORIUM_PROFILE_NAME" desc="Name of the Lumo Labs experiment that shows the Thorium-profile launch menu item.">
 +      Thorium プロファイルで起動するメニュー項目を表示
 +    </message>
+     <message name="IDS_LUMO_DEV_STAGE_LABEL" desc="Label shown at the bottom-right of every Lumo browser window stating that the browser is in an experimental development stage.">
+       このブラウザーは試験的な開発段階です
+     </message>
+# The DESCRIPTION message is added by a second diff section for
+# the same file on purpose: patch 0017 later inserts its own
+# messages between the NAME and DESCRIPTION blocks, so a single
+# hunk adding both would no longer reverse-check (even with -C0)
+# on a branding re-run after a resumed setup, and stage.py would
+# raise StageError although this patch is fully applied. Two
+# sections keep each added block separately recognizable.
+diff --git a/chrome/app/generated_resources.grd b/chrome/app/generated_resources.grd
+--- a/chrome/app/generated_resources.grd
++++ b/chrome/app/generated_resources.grd
+@@ -17857,6 +17857,9 @@
+     <message name="IDS_CHROMELABS_LUMO_LAUNCH_THORIUM_PROFILE_NAME" desc="Name of the Lumo Labs experiment that shows the Thorium-profile launch menu item.">
+       Thorium プロファイルで起動するメニュー項目を表示
+     </message>
 +    <message name="IDS_CHROMELABS_LUMO_LAUNCH_THORIUM_PROFILE_DESCRIPTION" desc="Description of the Lumo Labs experiment that shows the Thorium-profile launch menu item.">
 +      アプリメニューに「もともとのThoriumのユーザープロファイルデータの保存場所から起動」を追加します。誤って押してしまうのを防ぐため、既定では表示されません。
 +    </message>
@@ -16,7 +32,6 @@ index 5bd9413..7b020ff 100644
        このブラウザーは試験的な開発段階です
      </message>
 diff --git a/chrome/browser/thorium_flag_entries.h b/chrome/browser/thorium_flag_entries.h
-index c6b2b9f..c5b0283 100644
 --- a/chrome/browser/thorium_flag_entries.h
 +++ b/chrome/browser/thorium_flag_entries.h
 @@ -52,6 +52,11 @@
@@ -32,10 +47,9 @@ index c6b2b9f..c5b0283 100644
       "Enable Experimental Thorium 2024 (Th24) UI",
       "Enable a new \"hybrid\" UI, which restores many parts of the pre-Chrome Refresh 2023 UI. Good for people "
 diff --git a/chrome/browser/ui/toolbar/chrome_labs/chrome_labs_model.cc b/chrome/browser/ui/toolbar/chrome_labs/chrome_labs_model.cc
-index 00bbd6e..8e80dcf 100644
 --- a/chrome/browser/ui/toolbar/chrome_labs/chrome_labs_model.cc
 +++ b/chrome/browser/ui/toolbar/chrome_labs/chrome_labs_model.cc
-@@ -124,6 +124,22 @@ const std::vector<LabInfo>& GetData() {
+@@ -121,6 +121,22 @@
          kLumoTabGroupSessionSaveFlagDescription,
          "chrome-labs-lumo-tab-group-session-save", version_info::Channel::BETA);
  
@@ -59,10 +73,9 @@ index 00bbd6e..8e80dcf 100644
      const std::u16string kRestoreTabsFlagName =
          l10n_util::GetStringUTF16(IDS_CHROMELABS_RESTORE_TAB_BUTTON_NAME);
 diff --git a/chrome/browser/ui/ui_features.cc b/chrome/browser/ui/ui_features.cc
-index cb77a87..236a3c8 100644
 --- a/chrome/browser/ui/ui_features.cc
 +++ b/chrome/browser/ui/ui_features.cc
-@@ -71,6 +71,13 @@ BASE_FEATURE(kLumoFullPageScreenshot, base::FEATURE_DISABLED_BY_DEFAULT);
+@@ -106,6 +106,13 @@
  
  BASE_FEATURE(kLumoTabGroupSessionSave, base::FEATURE_DISABLED_BY_DEFAULT);
  
@@ -77,10 +90,9 @@ index cb77a87..236a3c8 100644
  // timer also exits tab fullscreen (unless browser fullscreen is underneath)
  // when it fires while Esc is locked via the Keyboard Lock API. When disabled,
 diff --git a/chrome/browser/ui/ui_features.h b/chrome/browser/ui/ui_features.h
-index d3c6e40..d853c33 100644
 --- a/chrome/browser/ui/ui_features.h
 +++ b/chrome/browser/ui/ui_features.h
-@@ -58,6 +58,11 @@ BASE_DECLARE_FEATURE(kLumoFullPageScreenshot);
+@@ -78,6 +78,11 @@
  // Lumo Labs experiment (Lumo patch 0011): Tab Group Session Save and Restore.
  BASE_DECLARE_FEATURE(kLumoTabGroupSessionSave);
  
@@ -91,4 +103,4 @@ index d3c6e40..d853c33 100644
 +
  BASE_DECLARE_FEATURE(kKeyboardLockHeldEscExitsTabFullscreen);
  
- // All feature flags associated with Glow Up, apart from those in
+ #if BUILDFLAG(IS_LINUX)

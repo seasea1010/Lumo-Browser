@@ -1,20 +1,16 @@
 diff --git a/extensions/renderer/native_extension_bindings_system.cc b/extensions/renderer/native_extension_bindings_system.cc
-index 651e7d7..2fb8400 100644
 --- a/extensions/renderer/native_extension_bindings_system.cc
 +++ b/extensions/renderer/native_extension_bindings_system.cc
-@@ -74,9 +74,11 @@
+@@ -74,6 +74,8 @@
  #include "v8/include/cppgc/allocation.h"
  #include "v8/include/v8-context.h"
  #include "v8/include/v8-cppgc.h"
 +#include "v8/include/v8-exception.h"
- #include "v8/include/v8-isolate.h"
- #include "v8/include/v8-object.h"
- #include "v8/include/v8-primitive.h"
 +#include "v8/include/v8-script.h"
- #include "v8/include/v8-template.h"
- 
- using perfetto::protos::pbzero::ChromeTrackEvent;
-@@ -453,6 +455,293 @@ void BrowserDevtoolsAccessor(v8::Local<v8::Name> name,
+ #include "v8/include/v8-isolate.h"
+ #include "v8/include/v8-microtask-queue.h"
+ #include "v8/include/v8-object.h"
+@@ -482,6 +484,293 @@
    }
  }
  
@@ -308,7 +304,7 @@ index 651e7d7..2fb8400 100644
  // Returns true if the context appears to be the extension's devtools page (as
  // declared in the manifest) or a frame nested within it, and it is hosted by
  // the devtools frontend. Note: Checking for `chrome.devtools` being defined
-@@ -813,6 +1102,22 @@ void NativeExtensionBindingsSystem::UpdateBindingsForContext(
+@@ -842,6 +1131,22 @@
    // contexts because they are guaranteed to have at least one API registered
    // (e.g., 'runtime'), which will force the creation of the `browser` object
    // in `set_accessor`.

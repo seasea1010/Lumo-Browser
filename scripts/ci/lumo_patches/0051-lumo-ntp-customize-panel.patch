@@ -1,9 +1,8 @@
 diff --git a/chrome/browser/ui/webui/side_panel/customize_chrome/lumo_ntp_customize_handler.h b/chrome/browser/ui/webui/side_panel/customize_chrome/lumo_ntp_customize_handler.h
 new file mode 100644
-index 0000000..0000000
 --- /dev/null
 +++ b/chrome/browser/ui/webui/side_panel/customize_chrome/lumo_ntp_customize_handler.h
-@@ -100,0 +100,40 @@
+@@ -0,0 +1,40 @@
 +// Copyright 2026 The Lumo Authors
 +// Lumo NTP customization (patch 0051, task 38): WebUI message
 +// handler that bridges the Customize Chrome side panel and the
@@ -46,10 +45,9 @@ index 0000000..0000000
 +#endif  // CHROME_BROWSER_UI_WEBUI_SIDE_PANEL_CUSTOMIZE_CHROME_LUMO_NTP_CUSTOMIZE_HANDLER_H_
 diff --git a/chrome/browser/ui/webui/side_panel/customize_chrome/lumo_ntp_customize_handler.cc b/chrome/browser/ui/webui/side_panel/customize_chrome/lumo_ntp_customize_handler.cc
 new file mode 100644
-index 0000000..0000000
 --- /dev/null
 +++ b/chrome/browser/ui/webui/side_panel/customize_chrome/lumo_ntp_customize_handler.cc
-@@ -100,0 +100,540 @@
+@@ -0,0 +1,551 @@
 +// Copyright 2026 The Lumo Authors
 +// Lumo NTP customization (patch 0051, task 38).
 +//
@@ -247,17 +245,28 @@ index 0000000..0000000
 +    ClampNumber(*dict, "faviconSize", 16, 64);
 +    // Items: keep only dictionaries, coerced to {title, url}
 +    // strings so the renderer never meets a malformed tile.
++    // Security plan A10: an imported config is untrusted input.
++    // Cap the count at 100, cap title/url lengths, and accept
++    // only http/https shortcut URLs, so a shared export cannot
++    // plant javascript:/chrome:// tiles that run or navigate
++    // from the privileged new-tab page on click.
 +    base::ListValue items;
 +    if (const base::ListValue* raw = dict->FindList("items")) {
 +      for (const base::Value& entry : *raw) {
-+        if (!entry.is_dict()) {
++        if (items.size() >= 100 || !entry.is_dict()) {
++          continue;
++        }
++        const std::string* title = entry.GetDict().FindString("title");
++        const std::string* url = entry.GetDict().FindString("url");
++        if (!url || url->size() > 2048 ||
++            !(url->starts_with("https://") ||
++              url->starts_with("http://"))) {
 +          continue;
 +        }
 +        base::DictValue item;
-+        const std::string* title = entry.GetDict().FindString("title");
-+        const std::string* url = entry.GetDict().FindString("url");
-+        item.Set("title", title ? *title : "");
-+        item.Set("url", url ? *url : "https://");
++        item.Set("title",
++                 title ? title->substr(0, 200) : std::string());
++        item.Set("url", *url);
 +        items.Append(std::move(item));
 +      }
 +    }
@@ -591,14 +600,17 @@ index 0000000..0000000
 +                               "renderer fallback: " + reason);
 +}
 diff --git a/chrome/browser/ui/webui/side_panel/customize_chrome/customize_chrome_ui.cc b/chrome/browser/ui/webui/side_panel/customize_chrome/customize_chrome_ui.cc
-index 9cb5428..a3dd335 100644
 --- a/chrome/browser/ui/webui/side_panel/customize_chrome/customize_chrome_ui.cc
 +++ b/chrome/browser/ui/webui/side_panel/customize_chrome/customize_chrome_ui.cc
-@@ -25,2 +25,3 @@
+@@ -23,6 +23,7 @@
+ #include "chrome/browser/ui/webui/new_tab_page/new_tab_page_ui.h"
+ #include "chrome/browser/ui/webui/sanitized_image/sanitized_image_source.h"
  #include "chrome/browser/ui/webui/side_panel/customize_chrome/customize_chrome_page_handler.h"
 +#include "chrome/browser/ui/webui/side_panel/customize_chrome/lumo_ntp_customize_handler.h"
  #include "chrome/browser/ui/webui/side_panel/customize_chrome/customize_chrome_section.h"
-@@ -99,6 +99,8 @@ CustomizeChromeUI::CustomizeChromeUI(content::WebUI* web_ui)
+ #include "chrome/browser/ui/webui/theme_source.h"
+ #include "chrome/common/webui_url_constants.h"
+@@ -99,6 +100,8 @@
  #endif
    content::WebUIDataSource* source = content::WebUIDataSource::CreateAndAdd(
        profile_, chrome::kChromeUICustomizeChromeSidePanelHost);
@@ -609,10 +621,9 @@ index 9cb5428..a3dd335 100644
  #if !BUILDFLAG(IS_ANDROID)
 diff --git a/chrome/browser/resources/side_panel/customize_chrome/lumo_ntp_section.ts b/chrome/browser/resources/side_panel/customize_chrome/lumo_ntp_section.ts
 new file mode 100644
-index 0000000..0000000
 --- /dev/null
 +++ b/chrome/browser/resources/side_panel/customize_chrome/lumo_ntp_section.ts
-@@ -100,0 +100,471 @@
+@@ -0,0 +1,473 @@
 +// Copyright 2026 The Lumo Authors
 +// Lumo NTP customization (patch 0051, task 38): the
 +// "Lumo をカスタマイズ" section inside the standard
@@ -859,7 +870,9 @@ index 0000000..0000000
 +  protected onImportChange_(e: Event) {
 +    const input = e.currentTarget as HTMLInputElement;
 +    const file = input.files?.[0];
-+    if (!file) {
++    // Security plan A10: refuse oversized imports up front so a
++    // huge JSON file cannot hang the panel while parsing.
++    if (!file || file.size > 1024 * 1024) {
 +      return;
 +    }
 +    file.text().then(text => {
@@ -1086,10 +1099,9 @@ index 0000000..0000000
 +}
 diff --git a/chrome/browser/resources/side_panel/customize_chrome/lumo_ntp_section.html.ts b/chrome/browser/resources/side_panel/customize_chrome/lumo_ntp_section.html.ts
 new file mode 100644
-index 0000000..0000000
 --- /dev/null
 +++ b/chrome/browser/resources/side_panel/customize_chrome/lumo_ntp_section.html.ts
-@@ -100,0 +100,531 @@
+@@ -0,0 +1,531 @@
 +// Copyright 2026 The Lumo Authors
 +// Lumo NTP customization (patch 0051, task 38): card sections in
 +// the standard Customize Chrome idiom (design D-05). Controls are
@@ -1623,10 +1635,9 @@ index 0000000..0000000
 +}
 diff --git a/chrome/browser/resources/side_panel/customize_chrome/lumo_ntp_section.css b/chrome/browser/resources/side_panel/customize_chrome/lumo_ntp_section.css
 new file mode 100644
-index 0000000..0000000
 --- /dev/null
 +++ b/chrome/browser/resources/side_panel/customize_chrome/lumo_ntp_section.css
-@@ -100,0 +100,121 @@
+@@ -0,0 +1,121 @@
 +/* Copyright 2026 The Lumo Authors
 + * Lumo NTP customization (patch 0051, task 38): layout only, in
 + * the standard Customize Chrome idiom (design D-05). Sections
@@ -1750,10 +1761,9 @@ index 0000000..0000000
 +}
 diff --git a/chrome/browser/resources/side_panel/customize_chrome/lumo_ntp_presets.ts b/chrome/browser/resources/side_panel/customize_chrome/lumo_ntp_presets.ts
 new file mode 100644
-index 0000000..0000000
 --- /dev/null
 +++ b/chrome/browser/resources/side_panel/customize_chrome/lumo_ntp_presets.ts
-@@ -100,0 +100,568 @@
+@@ -0,0 +1,568 @@
 +// Copyright 2026 The Lumo Authors
 +// Lumo NTP customization (patch 0051, task 38): built-in
 +// presets. Must stay shape-identical to the presets in
@@ -2323,36 +2333,53 @@ index 0000000..0000000
 +  }
 +};
 diff --git a/chrome/browser/resources/side_panel/customize_chrome/BUILD.gn b/chrome/browser/resources/side_panel/customize_chrome/BUILD.gn
-index 0000000..0000000 100644
-@@ -100,2 +100,5 @@
+--- a/chrome/browser/resources/side_panel/customize_chrome/BUILD.gn
++++ b/chrome/browser/resources/side_panel/customize_chrome/BUILD.gn
+@@ -35,6 +35,9 @@
+     "footer.ts",
+     "hover_button.html.ts",
      "hover_button.ts",
 +    "lumo_ntp_presets.ts",
 +    "lumo_ntp_section.html.ts",
 +    "lumo_ntp_section.ts",
      "shortcuts.html.ts",
-@@ -100,2 +100,3 @@
+     "shortcuts.ts",
+     "theme_snapshot.html.ts",
+@@ -62,6 +65,7 @@
+     "customize_toolbar/toolbar.css",
+     "footer.css",
      "hover_button.css",
 +    "lumo_ntp_section.css",
      "shortcuts.css",
+     "theme_snapshot.css",
+     "themes.css",
 diff --git a/chrome/browser/resources/side_panel/customize_chrome/app.ts b/chrome/browser/resources/side_panel/customize_chrome/app.ts
-index 0000000..0000000 100644
-@@ -100,2 +100,3 @@
+--- a/chrome/browser/resources/side_panel/customize_chrome/app.ts
++++ b/chrome/browser/resources/side_panel/customize_chrome/app.ts
+@@ -10,6 +10,7 @@
+ import 'chrome://resources/cr_elements/cr_page_selector/cr_page_selector.js';
+ import 'chrome://resources/cr_elements/icons.html.js';
  import './appearance.js';
 +import './lumo_ntp_section.js';
  import './cards.js';
+ import './categories.js';
+ import './customize_toolbar/toolbar.js';
 diff --git a/chrome/browser/resources/side_panel/customize_chrome/app.html.ts b/chrome/browser/resources/side_panel/customize_chrome/app.html.ts
-index 0000000..0000000 100644
-@@ -100,3 +100,5 @@
-     `: ''}
+--- a/chrome/browser/resources/side_panel/customize_chrome/app.html.ts
++++ b/chrome/browser/resources/side_panel/customize_chrome/app.html.ts
+@@ -100,6 +100,8 @@
+         <customize-chrome-footer></customize-chrome-footer>
+       </div>
+     ` : ''}
 +    <hr class="sp-cards-separator">
 +    <lumo-ntp-section></lumo-ntp-section>
    </div>
-   ${(this.showEditTheme_) ? html`
+   ${this.showEditTheme_ ? html`
+     <customize-chrome-categories @back-click="${this.onBackClick_}"
 diff --git a/chrome/browser/ui/webui/side_panel/customize_chrome/BUILD.gn b/chrome/browser/ui/webui/side_panel/customize_chrome/BUILD.gn
 --- a/chrome/browser/ui/webui/side_panel/customize_chrome/BUILD.gn
 +++ b/chrome/browser/ui/webui/side_panel/customize_chrome/BUILD.gn
-@@ -82,6 +82,8 @@
-   source_set("impl") {
+@@ -87,6 +87,8 @@
      sources = [
        "customize_chrome_page_handler.cc",
        "customize_chrome_ui.cc",
@@ -2360,3 +2387,4 @@ diff --git a/chrome/browser/ui/webui/side_panel/customize_chrome/BUILD.gn b/chro
 +      "lumo_ntp_customize_handler.h",
      ]
      public_deps = [ ":customize_chrome_ui" ]
+     deps = [

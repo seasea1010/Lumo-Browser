@@ -1,8 +1,7 @@
 diff --git a/chrome/app/settings_strings.grdp b/chrome/app/settings_strings.grdp
-index 0000000..0000000 100644
 --- a/chrome/app/settings_strings.grdp
 +++ b/chrome/app/settings_strings.grdp
-@@ -100,4 +100,37 @@
+@@ -4437,4 +4437,37 @@
      <message name="IDS_SETTINGS_LUMO_MONITOR_REFRESH" desc="Refresh button on the Lumo Monitor settings page (Lumo patch 0022)">
        更新
      </message>
@@ -41,12 +40,9 @@ index 0000000..0000000 100644
 +    </message>
  </grit-part>
 diff --git a/chrome/browser/BUILD.gn b/chrome/browser/BUILD.gn
-index 0000000..0000000 100644
 --- a/chrome/browser/BUILD.gn
 +++ b/chrome/browser/BUILD.gn
-@@ -100,8 +100,10 @@
-     "intranet_redirect_detector.cc",
-     "lumo/lumo_debugger_reporter.cc",
+@@ -1023,6 +1023,8 @@
      "lumo/lumo_debugger_reporter.h",
      "lumo/lumo_launch_notify.cc",
      "lumo/lumo_launch_notify.h",
@@ -57,10 +53,9 @@ index 0000000..0000000 100644
      "memory_details.cc",
 diff --git a/chrome/browser/lumo/lumo_ui_font.h b/chrome/browser/lumo/lumo_ui_font.h
 new file mode 100644
-index 0000000..0000000
 --- /dev/null
 +++ b/chrome/browser/lumo/lumo_ui_font.h
-@@ -100,0 +100,47 @@
+@@ -0,0 +1,47 @@
 +// Copyright 2026 seasea1010
 +// Use of this source code is governed by a BSD-style license that can be
 +// found in the LICENSE file.
@@ -110,10 +105,9 @@ index 0000000..0000000
 +#endif  // CHROME_BROWSER_LUMO_LUMO_UI_FONT_H_
 diff --git a/chrome/browser/lumo/lumo_ui_font.cc b/chrome/browser/lumo/lumo_ui_font.cc
 new file mode 100644
-index 0000000..0000000
 --- /dev/null
 +++ b/chrome/browser/lumo/lumo_ui_font.cc
-@@ -100,0 +100,148 @@
+@@ -0,0 +1,148 @@
 +// Copyright 2026 seasea1010
 +// Use of this source code is governed by a BSD-style license that can be
 +// found in the LICENSE file.
@@ -263,27 +257,24 @@ index 0000000..0000000
 +
 +}  // namespace lumo
 diff --git a/chrome/browser/ui/browser_ui_prefs.cc b/chrome/browser/ui/browser_ui_prefs.cc
-index 0000000..0000000 100644
 --- a/chrome/browser/ui/browser_ui_prefs.cc
 +++ b/chrome/browser/ui/browser_ui_prefs.cc
-@@ -100,8 +100,12 @@
-   // Lumo sidebar (patches 0037/0038).
-   registry->RegisterStringPref(prefs::kLumoSidebarWebPanelUrl,
-                                std::string());
-   registry->RegisterListPref(prefs::kLumoSidebarWebPanels,
+@@ -173,6 +173,10 @@
                               DefaultLumoSidebarWebPanels());
    registry->RegisterBooleanPref(prefs::kLumoSidebarBarCollapsed, false);
-+
+ 
 +  // Lumo UI font (patch 0047): the font family chosen on the
 +  // Lumo font settings page. Empty means the platform default.
 +  registry->RegisterStringPref(prefs::kLumoUiFontFamily, std::string());
- 
++
    registry->RegisterBooleanPref(prefs::kWebAppCreateOnDesktop, true);
+   registry->RegisterBooleanPref(prefs::kWebAppCreateInAppsMenu, true);
+   registry->RegisterBooleanPref(prefs::kWebAppCreateInQuickLaunchBar, true);
 diff --git a/chrome/common/pref_names.h b/chrome/common/pref_names.h
-index 0000000..0000000 100644
 --- a/chrome/common/pref_names.h
 +++ b/chrome/common/pref_names.h
-@@ -100,6 +100,12 @@
+@@ -51,6 +51,12 @@
+ // sidebar bar. A list of dictionaries with "name" and "url" keys.
  inline constexpr char kLumoSidebarWebPanels[] = "lumo.sidebar.web_panels";
  
 +// Lumo UI font (patch 0047): the font family chosen on the Lumo
@@ -295,24 +286,21 @@ index 0000000..0000000 100644
  // Lumo sidebar (patches 0037/0038): whether the sidebar icon bar is
  // collapsed to its narrow strip.
  inline constexpr char kLumoSidebarBarCollapsed[] =
-     "lumo.sidebar.bar_collapsed";
 diff --git a/chrome/browser/ui/startup/startup_browser_creator_impl.cc b/chrome/browser/ui/startup/startup_browser_creator_impl.cc
-index 0000000..0000000 100644
 --- a/chrome/browser/ui/startup/startup_browser_creator_impl.cc
 +++ b/chrome/browser/ui/startup/startup_browser_creator_impl.cc
-@@ -100,3 +100,4 @@
+@@ -27,6 +27,7 @@
+ #include "chrome/browser/defaults.h"
+ #include "chrome/browser/headless/headless_command_processor.h"
  #include "chrome/browser/lifetime/application_lifetime_desktop.h"
 +#include "chrome/browser/lumo/lumo_ui_font.h"
  #include "chrome/browser/lumo/lumo_upgrade_welcome.h"
  #include "chrome/browser/prefs/session_startup_pref.h"
-@@ -100,9 +100,26 @@
- void StartupBrowserCreatorImpl::Launch(
-     Profile* profile,
-     chrome::startup::IsProcessStartup process_startup,
-     bool restore_tabbed_browser) {
-   DCHECK(profile);
+ #include "chrome/browser/profiles/keep_alive/profile_keep_alive_types.h"
+@@ -262,6 +263,23 @@
+   CHECK(profile, base::NotFatalUntil::M162);
    profile_ = profile;
-+
+ 
 +  // Lumo (patch 0047, K-05): install the chosen UI font as the
 +  // default FontList description at the earliest point of the
 +  // startup-window path where the profile -- and therefore
@@ -329,14 +317,16 @@ index 0000000..0000000 100644
 +  // that function's early returns, and did not take effect
 +  // in build #56. No-op when no font is chosen.
 +  lumo::ApplyLumoUiFontOverride(profile_);
- 
++
  #if BUILDFLAG(IS_WIN) || BUILDFLAG(IS_MAC) || BUILDFLAG(IS_LINUX)
    // Check for DSE integrity if flag is enabled.
+   if (base::FeatureList::IsEnabled(features::kDseIntegrity)) {
 diff --git a/chrome/browser/resources/settings/BUILD.gn b/chrome/browser/resources/settings/BUILD.gn
-index 0000000..0000000 100644
 --- a/chrome/browser/resources/settings/BUILD.gn
 +++ b/chrome/browser/resources/settings/BUILD.gn
-@@ -100,5 +100,10 @@
+@@ -283,6 +283,11 @@
+     "i18n_setup.ts",
+     "icons.html.ts",
      "lazy_load.ts",
 +    "lumo_font_page/lumo_font_browser_proxy.ts",
 +    "lumo_font_page/lumo_font_page.html.ts",
@@ -346,19 +336,20 @@ index 0000000..0000000 100644
      "lumo_monitor_page/lumo_monitor_browser_proxy.ts",
      "lumo_monitor_page/lumo_monitor_page.html.ts",
      "lumo_monitor_page/lumo_monitor_page.ts",
-     "metrics_browser_proxy.ts",
-@@ -145,3 +150,5 @@
+@@ -694,6 +699,8 @@
+     "languages_page/languages_page.css",
+     "languages_page/languages_page_index.css",
      "languages_page/spell_check_page.css",
 +    "lumo_font_page/lumo_font_page.css",
 +    "lumo_hub_page/lumo_hub_page.css",
      "lumo_monitor_page/lumo_monitor_page.css",
      "on_startup_page/startup_url_entry.css",
+     "on_startup_page/startup_urls_page.css",
 diff --git a/chrome/browser/resources/settings/lumo_hub_page/lumo_hub_page.css b/chrome/browser/resources/settings/lumo_hub_page/lumo_hub_page.css
 new file mode 100644
-index 0000000..0000000
 --- /dev/null
 +++ b/chrome/browser/resources/settings/lumo_hub_page/lumo_hub_page.css
-@@ -100,0 +100,11 @@
+@@ -0,0 +1,11 @@
 +/* Copyright 2026 seasea1010
 + * Use of this source code is governed by a BSD-style license that can be
 + * found in the LICENSE file. */
@@ -372,10 +363,9 @@ index 0000000..0000000
 + * #css_wrapper_metadata_end */
 diff --git a/chrome/browser/resources/settings/lumo_hub_page/lumo_hub_page.html.ts b/chrome/browser/resources/settings/lumo_hub_page/lumo_hub_page.html.ts
 new file mode 100644
-index 0000000..0000000
 --- /dev/null
 +++ b/chrome/browser/resources/settings/lumo_hub_page/lumo_hub_page.html.ts
-@@ -100,0 +100,21 @@
+@@ -0,0 +1,21 @@
 +// Copyright 2026 seasea1010
 +// Use of this source code is governed by a BSD-style license that can be
 +// found in the LICENSE file.
@@ -399,10 +389,9 @@ index 0000000..0000000
 +}
 diff --git a/chrome/browser/resources/settings/lumo_hub_page/lumo_hub_page.ts b/chrome/browser/resources/settings/lumo_hub_page/lumo_hub_page.ts
 new file mode 100644
-index 0000000..0000000
 --- /dev/null
 +++ b/chrome/browser/resources/settings/lumo_hub_page/lumo_hub_page.ts
-@@ -100,0 +100,58 @@
+@@ -0,0 +1,58 @@
 +// Copyright 2026 seasea1010
 +// Use of this source code is governed by a BSD-style license that can be
 +// found in the LICENSE file.
@@ -463,10 +452,9 @@ index 0000000..0000000
 +    SettingsLumoHubPageElement.is, SettingsLumoHubPageElement);
 diff --git a/chrome/browser/resources/settings/lumo_font_page/lumo_font_page.css b/chrome/browser/resources/settings/lumo_font_page/lumo_font_page.css
 new file mode 100644
-index 0000000..0000000
 --- /dev/null
 +++ b/chrome/browser/resources/settings/lumo_font_page/lumo_font_page.css
-@@ -100,0 +100,11 @@
+@@ -0,0 +1,11 @@
 +/* Copyright 2026 seasea1010
 + * Use of this source code is governed by a BSD-style license that can be
 + * found in the LICENSE file. */
@@ -480,10 +468,9 @@ index 0000000..0000000
 + * #css_wrapper_metadata_end */
 diff --git a/chrome/browser/resources/settings/lumo_font_page/lumo_font_browser_proxy.ts b/chrome/browser/resources/settings/lumo_font_page/lumo_font_browser_proxy.ts
 new file mode 100644
-index 0000000..0000000
 --- /dev/null
 +++ b/chrome/browser/resources/settings/lumo_font_page/lumo_font_browser_proxy.ts
-@@ -100,0 +100,53 @@
+@@ -0,0 +1,53 @@
 +// Copyright 2026 seasea1010
 +// Use of this source code is governed by a BSD-style license that can be
 +// found in the LICENSE file.
@@ -539,10 +526,9 @@ index 0000000..0000000
 +let instance: LumoFontBrowserProxy|null = null;
 diff --git a/chrome/browser/resources/settings/lumo_font_page/lumo_font_page.html.ts b/chrome/browser/resources/settings/lumo_font_page/lumo_font_page.html.ts
 new file mode 100644
-index 0000000..0000000
 --- /dev/null
 +++ b/chrome/browser/resources/settings/lumo_font_page/lumo_font_page.html.ts
-@@ -100,0 +100,44 @@
+@@ -0,0 +1,44 @@
 +// Copyright 2026 seasea1010
 +// Use of this source code is governed by a BSD-style license that can be
 +// found in the LICENSE file.
@@ -589,10 +575,9 @@ index 0000000..0000000
 +}
 diff --git a/chrome/browser/resources/settings/lumo_font_page/lumo_font_page.ts b/chrome/browser/resources/settings/lumo_font_page/lumo_font_page.ts
 new file mode 100644
-index 0000000..0000000
 --- /dev/null
 +++ b/chrome/browser/resources/settings/lumo_font_page/lumo_font_page.ts
-@@ -100,0 +100,108 @@
+@@ -0,0 +1,108 @@
 +// Copyright 2026 seasea1010
 +// Use of this source code is governed by a BSD-style license that can be
 +// found in the LICENSE file.
@@ -702,10 +687,12 @@ index 0000000..0000000
 +customElements.define(
 +    SettingsLumoFontPageElement.is, SettingsLumoFontPageElement);
 diff --git a/chrome/browser/resources/settings/route.ts b/chrome/browser/resources/settings/route.ts
-index 0000000..0000000 100644
 --- a/chrome/browser/resources/settings/route.ts
 +++ b/chrome/browser/resources/settings/route.ts
-@@ -100,9 +100,26 @@
+@@ -181,6 +181,12 @@
+   r.ABOUT = r.BASIC.createSection(
+       '/help', 'about', loadTimeData.getString('aboutPageTitle'));
+ 
 +  // Lumo hub (Lumo patch 0047): a section right below About. It
 +  // links to the Lumo Monitor page and to the Lumo font page;
 +  // the Monitor section itself has no menu item of its own.
@@ -715,10 +702,10 @@ index 0000000..0000000 100644
    // Lumo: Monitor page (Lumo patch 0022). Reached from the Lumo
    // hub page (patch 0047); there is no direct menu item for it
    // (the hub has the menu item instead).
-   r.LUMO_MONITOR = r.BASIC.createSection(
+@@ -188,6 +194,17 @@
        '/lumoMonitor', 'lumoMonitor',
        loadTimeData.getString('lumoMonitorPageTitle'));
-+
+ 
 +  // Lumo font page (Lumo patch 0047, K-04): a BASIC section
 +  // exactly like the Monitor page above, NOT a child of the
 +  // hub. As a child route of the hub the page never became
@@ -729,24 +716,28 @@ index 0000000..0000000 100644
 +  r.LUMO_FONT = r.BASIC.createSection(
 +      '/lumoFont', 'lumoFont',
 +      loadTimeData.getString('lumoFontPageTitle'));
- 
++
    // Search page.
    r.SEARCH = r.BASIC.createSection(
+       '/search', 'search', loadTimeData.getString('searchPageTitle'));
 diff --git a/chrome/browser/resources/settings/router.ts b/chrome/browser/resources/settings/router.ts
-index 0000000..0000000 100644
 --- a/chrome/browser/resources/settings/router.ts
 +++ b/chrome/browser/resources/settings/router.ts
-@@ -100,3 +100,5 @@
+@@ -42,6 +42,8 @@
+   IDENTITY_DOCS: Route;
+   INLINE_CUE_MENU: Route;
    LANGUAGES: Route;
 +  LUMO: Route;
 +  LUMO_FONT: Route;
    LUMO_MONITOR: Route;
    MANAGE_PROFILE: Route;
+   OFFER_WRITING_HELP: Route;
 diff --git a/chrome/browser/resources/settings/settings.ts b/chrome/browser/resources/settings/settings.ts
-index 0000000..0000000 100644
 --- a/chrome/browser/resources/settings/settings.ts
 +++ b/chrome/browser/resources/settings/settings.ts
-@@ -100,4 +100,8 @@
+@@ -44,6 +44,10 @@
+ export {PluralStringProxyImpl} from 'chrome://resources/js/plural_string_proxy.js';
+ export {getTrustedHTML} from 'chrome://resources/js/static_types.js';
  export {SettingsAboutPageElement} from './about_page/about_page.js';
 +export {SettingsLumoFontPageElement} from './lumo_font_page/lumo_font_page.js';
 +export {LumoFontBrowserProxyImpl} from './lumo_font_page/lumo_font_browser_proxy.js';
@@ -756,122 +747,86 @@ index 0000000..0000000 100644
  export {LumoMonitorBrowserProxyImpl} from './lumo_monitor_page/lumo_monitor_browser_proxy.js';
  export type {LumoMonitorInfo, LumoMonitorBrowserProxy} from './lumo_monitor_page/lumo_monitor_browser_proxy.js';
 diff --git a/chrome/browser/resources/settings/settings_main/settings_main.ts b/chrome/browser/resources/settings/settings_main/settings_main.ts
-index 0000000..0000000 100644
 --- a/chrome/browser/resources/settings/settings_main/settings_main.ts
 +++ b/chrome/browser/resources/settings/settings_main/settings_main.ts
-@@ -100,3 +100,5 @@
+@@ -13,6 +13,8 @@
+ import '../ai_page/ai_page_index.js';
+ import '../appearance_page/appearance_page_index.js';
  import '../autofill_page/autofill_page_index.js';
 +import '../lumo_font_page/lumo_font_page.js';
 +import '../lumo_hub_page/lumo_hub_page.js';
  import '../lumo_monitor_page/lumo_monitor_page.js';
  import '../on_startup_page/on_startup_page.js';
-diff --git a/chrome/browser/resources/settings/settings_main/settings_main.html b/chrome/browser/resources/settings/settings_main/settings_main.html
-index 0000000..0000000 100644
---- a/chrome/browser/resources/settings/settings_main/settings_main.html
-+++ b/chrome/browser/resources/settings/settings_main/settings_main.html
-@@ -100,9 +100,27 @@
-+  <div slot="view" id="lumo">
-+    <template is="dom-if" if="[[renderPlugin_(
-+        routes_.LUMO, lastRoute_, inSearchMode_)]]">
-+      <settings-lumo-hub-page role="main"
-+          class="cr-centered-card-container">
-+      </settings-lumo-hub-page>
-+    </template>
-+  </div>
-+
-   <div slot="view" id="lumoMonitor">
-     <template is="dom-if" if="[[renderPlugin_(
-         routes_.LUMO_MONITOR, lastRoute_, inSearchMode_)]]">
-       <settings-lumo-monitor-page role="main"
-           class="cr-centered-card-container">
-       </settings-lumo-monitor-page>
-     </template>
-   </div>
-+
-+  <div slot="view" id="lumoFont">
-+    <template is="dom-if" if="[[renderPlugin_(
-+        routes_.LUMO_FONT, lastRoute_, inSearchMode_)]]">
-+      <settings-lumo-font-page role="main"
-+          class="cr-centered-card-container">
-+      </settings-lumo-font-page>
-+    </template>
-+  </div>
- </cr-view-manager>
-diff --git a/chrome/browser/resources/settings/settings_menu/settings_menu.html b/chrome/browser/resources/settings/settings_menu/settings_menu.html
-index 0000000..0000000 100644
---- a/chrome/browser/resources/settings/settings_menu/settings_menu.html
-+++ b/chrome/browser/resources/settings/settings_menu/settings_menu.html
-@@ -100,5 +100,11 @@
-           <span class="menu-label">$i18n{aboutPageTitle}</span>
-           <cr-ripple></cr-ripple>
-         </a>
-+        <a role="menuitem" id="lumo-menu" href="/lumo"
-+            class="cr-nav-menu-item">
-+          <cr-icon icon="settings20:dashboard"></cr-icon>
-+          <span class="menu-label">$i18n{lumoPageTitle}</span>
-+          <cr-ripple></cr-ripple>
-+        </a>
-       </cr-menu-selector>
-     </div>
+ import '../people_page/people_page_index.js';
 diff --git a/chrome/browser/resources/settings/lumo_monitor_page/lumo_monitor_page.html.ts b/chrome/browser/resources/settings/lumo_monitor_page/lumo_monitor_page.html.ts
-index 0000000..0000000 100644
 --- a/chrome/browser/resources/settings/lumo_monitor_page/lumo_monitor_page.html.ts
 +++ b/chrome/browser/resources/settings/lumo_monitor_page/lumo_monitor_page.html.ts
-@@ -100,3 +100,6 @@
+@@ -9,6 +9,9 @@
+ export function getHtml(this: SettingsLumoMonitorPageElement) {
+   return html`<!--_html_template_start_-->
  <settings-section page-title="$i18n{lumoMonitorPageTitle}">
 +  <cr-icon-button class="icon-arrow-back" id="lumoMonitorBack"
 +      @click="${this.onBackClick_}" aria-label="Lumo">
 +  </cr-icon-button>
    ${this.info_ ? html`
    <div class="cr-row first">
+     <div class="flex cr-padded-text">
 diff --git a/chrome/browser/resources/settings/lumo_monitor_page/lumo_monitor_page.ts b/chrome/browser/resources/settings/lumo_monitor_page/lumo_monitor_page.ts
-index 0000000..0000000 100644
 --- a/chrome/browser/resources/settings/lumo_monitor_page/lumo_monitor_page.ts
 +++ b/chrome/browser/resources/settings/lumo_monitor_page/lumo_monitor_page.ts
-@@ -17,3 +17,4 @@
+@@ -16,11 +16,14 @@
+  */
+ 
  import 'chrome://resources/cr_elements/cr_button/cr_button.js';
 +import 'chrome://resources/cr_elements/cr_icon_button/cr_icon_button.js';
  import '../settings_page/settings_section.js';
  
-@@ -100,3 +100,5 @@
+ import {I18nMixinLit} from 'chrome://resources/cr_elements/i18n_mixin_lit.js';
  import {CrLitElement} from 'chrome://resources/lit/v3_0/lit.rollup.js';
-+
-+import {Router} from '../router.js';
  
++import {Router} from '../router.js';
++
  import {getCss} from './lumo_monitor_page.css.js';
-@@ -143,5 +145,12 @@
-   protected onRefreshClick_() {
+ import {getHtml} from './lumo_monitor_page.html.js';
+ import type {LumoMonitorInfo} from './lumo_monitor_browser_proxy.js';
+@@ -61,6 +64,13 @@
      this.refresh_();
    }
-+
+ 
 +  // Lumo (patch 0047): the Monitor page is reached from the
 +  // Lumo hub page and carries a back arrow to it.
 +  protected onBackClick_() {
 +    Router.getInstance().navigateTo(
 +        Router.getInstance().getRoutes().LUMO);
 +  }
- 
++
    private refresh_() {
+     this.browserProxy_.getLumoMonitorInfo().then(info => {
+       this.info_ = info;
 diff --git a/chrome/browser/ui/webui/settings/BUILD.gn b/chrome/browser/ui/webui/settings/BUILD.gn
-index 0000000..0000000 100644
 --- a/chrome/browser/ui/webui/settings/BUILD.gn
 +++ b/chrome/browser/ui/webui/settings/BUILD.gn
-@@ -100,3 +100,4 @@
+@@ -37,6 +37,7 @@
+     "hats_handler.h",
+     "import_data_handler.h",
      "languages_handler.h",
 +    "lumo_font_handler.h",
      "lumo_monitor_handler.h",
      "metrics_reporting_handler.h",
-@@ -143,3 +144,4 @@
+     "omnibox_everywhere_settings_handler.h",
+@@ -172,6 +173,7 @@
+     "hats_handler.cc",
+     "import_data_handler.cc",
      "languages_handler.cc",
 +    "lumo_font_handler.cc",
      "lumo_monitor_handler.cc",
      "metrics_reporting_handler.cc",
+     "omnibox_everywhere_settings_handler.cc",
 diff --git a/chrome/browser/ui/webui/settings/lumo_font_handler.h b/chrome/browser/ui/webui/settings/lumo_font_handler.h
 new file mode 100644
-index 0000000..0000000
 --- /dev/null
 +++ b/chrome/browser/ui/webui/settings/lumo_font_handler.h
-@@ -100,0 +100,63 @@
+@@ -0,0 +1,63 @@
 +// Copyright 2026 seasea1010
 +// Use of this source code is governed by a BSD-style license that can be
 +// found in the LICENSE file.
@@ -937,10 +892,9 @@ index 0000000..0000000
 +#endif  // CHROME_BROWSER_UI_WEBUI_SETTINGS_LUMO_FONT_HANDLER_H_
 diff --git a/chrome/browser/ui/webui/settings/lumo_font_handler.cc b/chrome/browser/ui/webui/settings/lumo_font_handler.cc
 new file mode 100644
-index 0000000..0000000
 --- /dev/null
 +++ b/chrome/browser/ui/webui/settings/lumo_font_handler.cc
-@@ -100,0 +100,133 @@
+@@ -0,0 +1,133 @@
 +// Copyright 2026 seasea1010
 +// Use of this source code is governed by a BSD-style license that can be
 +// found in the LICENSE file.
@@ -1075,10 +1029,9 @@ index 0000000..0000000
 +
 +}  // namespace settings
 diff --git a/chrome/browser/ui/webui/settings/settings_localized_strings_provider.cc b/chrome/browser/ui/webui/settings/settings_localized_strings_provider.cc
-index 0000000..0000000 100644
 --- a/chrome/browser/ui/webui/settings/settings_localized_strings_provider.cc
 +++ b/chrome/browser/ui/webui/settings/settings_localized_strings_provider.cc
-@@ -100,4 +100,17 @@
+@@ -366,6 +366,19 @@
        {"lumoMonitorCrashLabel",
         IDS_SETTINGS_LUMO_MONITOR_CRASH_LABEL},
        {"lumoMonitorRefresh", IDS_SETTINGS_LUMO_MONITOR_REFRESH},
@@ -1096,16 +1049,22 @@ index 0000000..0000000 100644
 +      {"lumoFontCurrentLabel",
 +       IDS_SETTINGS_LUMO_FONT_CURRENT_LABEL},
        {"aboutProductTitle", IDS_PRODUCT_NAME},
+       {"aboutLearnMoreUpdatingErrors",
+        IDS_SETTINGS_ABOUT_PAGE_LEARN_MORE_UPDATE_ERRORS},
 diff --git a/chrome/browser/ui/webui/settings/settings_ui.cc b/chrome/browser/ui/webui/settings/settings_ui.cc
-index 0000000..0000000 100644
 --- a/chrome/browser/ui/webui/settings/settings_ui.cc
 +++ b/chrome/browser/ui/webui/settings/settings_ui.cc
-@@ -100,3 +100,4 @@
+@@ -62,6 +62,7 @@
+ #include "chrome/browser/ui/webui/plural_string_handler.h"
+ #include "chrome/browser/ui/webui/sanitized_image/sanitized_image_source.h"
  #include "chrome/browser/ui/webui/settings/about_handler.h"
 +#include "chrome/browser/ui/webui/settings/lumo_font_handler.h"
  #include "chrome/browser/ui/webui/settings/lumo_monitor_handler.h"
  #include "chrome/browser/ui/webui/settings/accessibility_main_handler.h"
-@@ -143,4 +144,7 @@
+ #include "chrome/browser/ui/webui/settings/appearance_handler.h"
+@@ -474,6 +475,9 @@
+               autofill::features::kAutofillAiWalletShopping));
+ 
    AddSettingsPageUIHandler(std::make_unique<AboutHandler>(profile));
 +  // Lumo: UI font page handler (Lumo patch 0047).
 +  AddSettingsPageUIHandler(

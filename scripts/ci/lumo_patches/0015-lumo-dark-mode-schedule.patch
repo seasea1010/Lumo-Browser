@@ -1,5 +1,4 @@
 diff --git a/chrome/browser/themes/theme_service.cc b/chrome/browser/themes/theme_service.cc
-index 4cbe547..4a98928 100644
 --- a/chrome/browser/themes/theme_service.cc
 +++ b/chrome/browser/themes/theme_service.cc
 @@ -15,6 +15,7 @@
@@ -26,7 +25,7 @@ index 4cbe547..4a98928 100644
  #include "chrome/common/buildflags.h"
  #include "chrome/common/chrome_constants.h"
  #include "chrome/common/chrome_switches.h"
-@@ -327,6 +330,14 @@ void ThemeService::RegisterProfilePrefs(
+@@ -324,6 +327,14 @@
    registry->RegisterIntegerPref(
        prefs::kBrowserColorScheme,
        std::to_underlying(ThemeService::BrowserColorScheme::kSystem));
@@ -38,10 +37,10 @@ index 4cbe547..4a98928 100644
 +                                -1);
 +  registry->RegisterBooleanPref(prefs::kLumoDarkModeScheduleUserOverride,
 +                                false);
+   registry->RegisterIntegerPref(prefs::kUserColor, SK_ColorTRANSPARENT);
    registry->RegisterIntegerPref(
-       prefs::kDeprecatedUserColorDoNotUse, SK_ColorTRANSPARENT,
-       user_prefs::PrefRegistrySyncable::SYNCABLE_PREF);
-@@ -366,6 +377,25 @@ void ThemeService::Init() {
+       prefs::kBrowserColorVariant,
+@@ -402,6 +413,25 @@
  
    InitFromPrefs();
  
@@ -67,7 +66,7 @@ index 4cbe547..4a98928 100644
    // ThemeObserver should be constructed before calling
    // OnExtensionServiceReady. Otherwise, the ThemeObserver won't be
    // constructed in time to observe the corresponding events.
-@@ -717,6 +747,48 @@ ThemeService::BrowserColorScheme ThemeService::GetBrowserColorScheme() const {
+@@ -800,6 +830,48 @@
        profile_->GetPrefs()->GetInteger(prefs::kBrowserColorScheme));
  }
  
@@ -117,18 +116,17 @@ index 4cbe547..4a98928 100644
    const BrowserColorScheme color_scheme = GetBrowserColorScheme();
    return color_scheme == BrowserColorScheme::kDark ||
 diff --git a/chrome/browser/themes/theme_service.h b/chrome/browser/themes/theme_service.h
-index b5f70e3..7e925dc 100644
 --- a/chrome/browser/themes/theme_service.h
 +++ b/chrome/browser/themes/theme_service.h
-@@ -15,6 +15,7 @@
- #include "base/observer_list.h"
+@@ -18,6 +18,7 @@
  #include "base/scoped_observation.h"
  #include "base/task/cancelable_task_tracker.h"
+ #include "build/build_config.h"
 +#include "base/timer/timer.h"
  #include "chrome/browser/search/background/theme_delegate.h"
  #include "chrome/browser/themes/browser_theme_provider_delegate.h"
  #include "chrome/browser/themes/theme_helper.h"
-@@ -200,6 +201,18 @@ class ThemeService : public KeyedService,
+@@ -205,6 +206,18 @@
    // Gets the browser color scheme preference.
    virtual BrowserColorScheme GetBrowserColorScheme() const;
  
@@ -146,10 +144,10 @@ index b5f70e3..7e925dc 100644
 +
    // Returns true if either the browser color scheme is dark, or the browser
    // color scheme is "system" and the native theme is dark.
-   bool BrowserUsesDarkColors() const;
-@@ -418,6 +427,11 @@ class ThemeService : public KeyedService,
-   raw_ptr<Profile> profile_;
-   PrefChangeRegistrar pref_change_registrar_;
+   virtual bool BrowserUsesDarkColors() const;
+@@ -466,6 +479,11 @@
+   bool browser_follows_system_theme_colors_ = false;
+ #endif
  
 +  // Lumo (patch 0015): drives ApplyLumoDarkModeSchedule() once a
 +  // minute while the kLumoDarkModeSchedule experiment is enabled.
@@ -162,13 +160,10 @@ index b5f70e3..7e925dc 100644
 diff --git a/chrome/common/pref_names.h b/chrome/common/pref_names.h
 --- a/chrome/common/pref_names.h
 +++ b/chrome/common/pref_names.h
-@@ -700,7 +700,17 @@
+@@ -581,6 +581,16 @@
  // Enum tracking the color scheme preference for the browser.
- // Use `kBrowserColorScheme` only.
- inline constexpr char kDeprecatedBrowserColorSchemeDoNotUse[] =
-     "browser.theme.color_scheme";
  inline constexpr char kBrowserColorScheme[] = "browser.theme.color_scheme2";
-+
+ 
 +// Lumo dark mode schedule (patch 0015, #65): the last color
 +// scheme the schedule itself wrote (a ThemeService::
 +// BrowserColorScheme value, -1 = it has never written one),
@@ -178,5 +173,7 @@ diff --git a/chrome/common/pref_names.h b/chrome/common/pref_names.h
 +    "lumo.dark_mode_schedule.last_applied";
 +inline constexpr char kLumoDarkModeScheduleUserOverride[] =
 +    "lumo.dark_mode_schedule.user_override";
- 
++
  // SkColor used to theme the browser for Chrome Refresh. The value
+ // SK_ColorTRANSPARENT means the user color has not been set.
+ inline constexpr char kUserColor[] = "browser.theme.user_color2";

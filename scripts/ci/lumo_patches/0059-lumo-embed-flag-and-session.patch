@@ -26,7 +26,7 @@ diff --git a/chrome/browser/chrome_browser_main.cc b/chrome/browser/chrome_brows
  #include "chrome/browser/lumo/lumo_github_extension_updater.h"
 +#include "chrome/browser/lumo_embed/lumo_embed.h"
  #include "chrome/browser/media/router/chrome_media_router_factory.h"
-@@ -1750,4 +1751,10 @@ void ChromeBrowserMainParts::PostBrowserStart() {
+@@ -1750,5 +1751,11 @@ void ChromeBrowserMainParts::PostBrowserStart() {
    // debugger app (--lumo-debugger-endpoint), report the startup
    // event and start the session's tab reports. No-op otherwise.
    lumo::debugger::StartSession();
@@ -42,7 +42,7 @@ diff --git a/chrome/browser/lumo_embed/lumo_embed.cc b/chrome/browser/lumo_embed
 new file mode 100644
 --- /dev/null
 +++ b/chrome/browser/lumo_embed/lumo_embed.cc
-@@ -0,0 +1,393 @@
+@@ -0,0 +1,407 @@
 +// Copyright 2026 seasea1010
 +// Use of this source code is governed by a BSD-style license that can be
 +// found in the LICENSE file.
@@ -187,7 +187,10 @@ new file mode 100644
 +      ApplyWindowParking();
 +      return;
 +    }
-+    LOG(WARNING) << "Lumo embed: unknown host line: " << line;
++    // Security plan A6(d): never log the whole host line (it may
++    // carry a URL); a short prefix is enough to debug the protocol.
++    LOG(WARNING) << "Lumo embed: unknown host line: "
++                 << line.substr(0, 64);
 +  }
 +
 +  void SendLine(const std::string& line) {
@@ -338,6 +341,17 @@ new file mode 100644
 +    while (ReadFile(pipe, chunk, sizeof(chunk), &read, nullptr) &&
 +           read > 0) {
 +      buffer.append(chunk, read);
++      // Security plan A6(c): cap one host line at 8 KiB. A peer
++      // that never sends a newline (or sends an over-long line)
++      // must not grow this buffer without bound; drop the
++      // connection instead of reading further.
++      const size_t first_newline = buffer.find('\n');
++      if (buffer.size() > 8192 &&
++          (first_newline == std::string::npos || first_newline > 8192)) {
++        LOG(WARNING) << "Lumo embed: host line over 8 KiB, "
++                        "dropping the host connection";
++        return;
++      }
 +      size_t pos;
 +      while ((pos = buffer.find('\n')) != std::string::npos) {
 +        std::string line = buffer.substr(0, pos);

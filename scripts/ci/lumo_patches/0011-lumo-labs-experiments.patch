@@ -1,8 +1,7 @@
 diff --git a/chrome/app/generated_resources.grd b/chrome/app/generated_resources.grd
-index a40d871..5bd9413 100644
 --- a/chrome/app/generated_resources.grd
 +++ b/chrome/app/generated_resources.grd
-@@ -19127,6 +19127,36 @@ Please help our engineers fix this problem. Tell us what happened right before y
+@@ -17821,6 +17821,36 @@
      <message name="IDS_CHROMELABS_LUMO_GLIC_MENU_DESCRIPTION" desc="Description of the Lumo experiment that restores the Open Gemini menu item, shown in Chrome Labs.">
        Lumo が既定で抹消しているアプリメニューの「Open Gemini in Thorium」項目を復活させます。
      </message>
@@ -40,7 +39,6 @@ index a40d871..5bd9413 100644
        もともとのThoriumのユーザープロファイルデータの保存場所から起動
      </message>
 diff --git a/chrome/browser/thorium_flag_entries.h b/chrome/browser/thorium_flag_entries.h
-index cdf6898..c6b2b9f 100644
 --- a/chrome/browser/thorium_flag_entries.h
 +++ b/chrome/browser/thorium_flag_entries.h
 @@ -27,6 +27,31 @@
@@ -76,10 +74,9 @@ index cdf6898..c6b2b9f 100644
       "Enable Experimental Thorium 2024 (Th24) UI",
       "Enable a new \"hybrid\" UI, which restores many parts of the pre-Chrome Refresh 2023 UI. Good for people "
 diff --git a/chrome/browser/ui/toolbar/chrome_labs/chrome_labs_model.cc b/chrome/browser/ui/toolbar/chrome_labs/chrome_labs_model.cc
-index 1130faa..00bbd6e 100644
 --- a/chrome/browser/ui/toolbar/chrome_labs/chrome_labs_model.cc
 +++ b/chrome/browser/ui/toolbar/chrome_labs/chrome_labs_model.cc
-@@ -64,6 +64,66 @@ const std::vector<LabInfo>& GetData() {
+@@ -61,6 +61,66 @@
          kLumoGlicMenuFlagDescription,
          "chrome-labs-lumo-glic-menu", version_info::Channel::BETA);
  
@@ -147,10 +144,9 @@ index 1130faa..00bbd6e 100644
      const std::u16string kRestoreTabsFlagName =
          l10n_util::GetStringUTF16(IDS_CHROMELABS_RESTORE_TAB_BUTTON_NAME);
 diff --git a/chrome/browser/ui/ui_features.cc b/chrome/browser/ui/ui_features.cc
-index 9900309..cb77a87 100644
 --- a/chrome/browser/ui/ui_features.cc
 +++ b/chrome/browser/ui/ui_features.cc
-@@ -57,6 +57,20 @@ BASE_FEATURE(kThoriumDownloadsShowFullUrl, base::FEATURE_ENABLED_BY_DEFAULT);
+@@ -92,6 +92,20 @@
  // Lumo Labs by users who want the Gemini entry point back.
  BASE_FEATURE(kLumoGlicMenu, base::FEATURE_DISABLED_BY_DEFAULT);
  
@@ -172,10 +168,9 @@ index 9900309..cb77a87 100644
  // timer also exits tab fullscreen (unless browser fullscreen is underneath)
  // when it fires while Esc is locked via the Keyboard Lock API. When disabled,
 diff --git a/chrome/browser/ui/ui_features.h b/chrome/browser/ui/ui_features.h
-index 82a9fc2..d3c6e40 100644
 --- a/chrome/browser/ui/ui_features.h
 +++ b/chrome/browser/ui/ui_features.h
-@@ -43,6 +43,21 @@ BASE_DECLARE_FEATURE(kThoriumDownloadsShowFullUrl);
+@@ -63,6 +63,21 @@
  // removes by default. Enabled from Lumo Labs; see patch 0006.
  BASE_DECLARE_FEATURE(kLumoGlicMenu);
  
@@ -196,12 +191,11 @@ index 82a9fc2..d3c6e40 100644
 +
  BASE_DECLARE_FEATURE(kKeyboardLockHeldEscExitsTabFullscreen);
  
- // All feature flags associated with Glow Up, apart from those in
+ #if BUILDFLAG(IS_LINUX)
 diff --git a/chrome/browser/ui/views/tabs/hovercard/tab_hover_card_controller.cc b/chrome/browser/ui/views/tabs/hovercard/tab_hover_card_controller.cc
-index a10a64e..bd08f63 100644
 --- a/chrome/browser/ui/views/tabs/hovercard/tab_hover_card_controller.cc
 +++ b/chrome/browser/ui/views/tabs/hovercard/tab_hover_card_controller.cc
-@@ -890,9 +890,12 @@ void TabHoverCardController::OnHovercardImagesEnabledChanged() {
+@@ -894,9 +894,12 @@
  }
  
  void TabHoverCardController::OnHovercardMemoryUsageEnabledChanged() {

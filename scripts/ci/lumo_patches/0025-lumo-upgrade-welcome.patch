@@ -1,8 +1,7 @@
 diff --git a/chrome/browser/BUILD.gn b/chrome/browser/BUILD.gn
-index a90742b..0f05f0d 100644
 --- a/chrome/browser/BUILD.gn
 +++ b/chrome/browser/BUILD.gn
-@@ -856,6 +856,8 @@ source_set("core") {
+@@ -1021,6 +1021,8 @@
      "intranet_redirect_detector.cc",
      "lumo/lumo_debugger_reporter.cc",
      "lumo/lumo_debugger_reporter.h",
@@ -13,7 +12,6 @@ index a90742b..0f05f0d 100644
      "platform_util_internal.cc",
 diff --git a/chrome/browser/lumo/lumo_upgrade_welcome.cc b/chrome/browser/lumo/lumo_upgrade_welcome.cc
 new file mode 100644
-index 0000000..447f903
 --- /dev/null
 +++ b/chrome/browser/lumo/lumo_upgrade_welcome.cc
 @@ -0,0 +1,66 @@
@@ -85,7 +83,6 @@ index 0000000..447f903
 +}  // namespace lumo
 diff --git a/chrome/browser/lumo/lumo_upgrade_welcome.h b/chrome/browser/lumo/lumo_upgrade_welcome.h
 new file mode 100644
-index 0000000..7c2d143
 --- /dev/null
 +++ b/chrome/browser/lumo/lumo_upgrade_welcome.h
 @@ -0,0 +1,46 @@
@@ -136,10 +133,9 @@ index 0000000..7c2d143
 +
 +#endif  // CHROME_BROWSER_LUMO_LUMO_UPGRADE_WELCOME_H_
 diff --git a/chrome/browser/prefs/browser_prefs.cc b/chrome/browser/prefs/browser_prefs.cc
-index c28af0c..73f822c 100644
 --- a/chrome/browser/prefs/browser_prefs.cc
 +++ b/chrome/browser/prefs/browser_prefs.cc
-@@ -41,6 +41,7 @@
+@@ -43,6 +43,7 @@
  #include "chrome/browser/intranet_redirect_detector.h"
  #include "chrome/browser/lifetime/browser_shutdown.h"
  #include "chrome/browser/login_detection/login_detection_prefs.h"
@@ -147,7 +143,7 @@ index c28af0c..73f822c 100644
  #include "chrome/browser/media/media_engagement_service.h"
  #include "chrome/browser/media/media_storage_id_salt.h"
  #include "chrome/browser/media/prefs/capture_device_ranking.h"
-@@ -1905,6 +1906,7 @@ void RegisterProfilePrefs(user_prefs::PrefRegistrySyncable* registry,
+@@ -2163,6 +2164,7 @@
    language::LanguagePrefs::RegisterProfilePrefs(registry);
    login_detection::prefs::RegisterProfilePrefs(registry);
    lookalikes::RegisterProfilePrefs(registry);
@@ -156,18 +152,17 @@ index c28af0c..73f822c 100644
    MediaCaptureDevicesDispatcher::RegisterProfilePrefs(registry);
    media_device_salt::MediaDeviceIDSalt::RegisterProfilePrefs(registry);
 diff --git a/chrome/browser/ui/startup/startup_browser_creator_impl.cc b/chrome/browser/ui/startup/startup_browser_creator_impl.cc
-index c19d4ba..3ca0ae3 100644
 --- a/chrome/browser/ui/startup/startup_browser_creator_impl.cc
 +++ b/chrome/browser/ui/startup/startup_browser_creator_impl.cc
-@@ -25,6 +25,7 @@
- #include "chrome/browser/first_run/first_run.h"
+@@ -27,6 +27,7 @@
+ #include "chrome/browser/defaults.h"
  #include "chrome/browser/headless/headless_command_processor.h"
  #include "chrome/browser/lifetime/application_lifetime_desktop.h"
 +#include "chrome/browser/lumo/lumo_upgrade_welcome.h"
  #include "chrome/browser/prefs/session_startup_pref.h"
  #include "chrome/browser/profiles/keep_alive/profile_keep_alive_types.h"
  #include "chrome/browser/profiles/keep_alive/scoped_profile_keep_alive.h"
-@@ -681,6 +682,18 @@ StartupBrowserCreatorImpl::DetermineStartupTabs(
+@@ -699,6 +700,18 @@
        }
      }
  
@@ -221,7 +216,7 @@ diff --git a/chrome/browser/ui/profiles/profile_picker.h b/chrome/browser/ui/pro
 diff --git a/chrome/browser/ui/profiles/profile_picker.cc b/chrome/browser/ui/profiles/profile_picker.cc
 --- a/chrome/browser/ui/profiles/profile_picker.cc
 +++ b/chrome/browser/ui/profiles/profile_picker.cc
-@@ -117,6 +117,16 @@
+@@ -116,6 +116,16 @@
  }
  
  // static
@@ -241,7 +236,7 @@ diff --git a/chrome/browser/ui/profiles/profile_picker.cc b/chrome/browser/ui/pr
 diff --git a/chrome/browser/ui/views/profiles/profile_picker_view.cc b/chrome/browser/ui/views/profiles/profile_picker_view.cc
 --- a/chrome/browser/ui/views/profiles/profile_picker_view.cc
 +++ b/chrome/browser/ui/views/profiles/profile_picker_view.cc
-@@ -719,7 +719,8 @@
+@@ -713,7 +713,8 @@
                         base::Unretained(&params_));
      return std::make_unique<FirstRunFlowController>(
          /*host=*/this, std::move(clear_host_callback), picker_profile,
@@ -278,7 +273,7 @@ diff --git a/chrome/browser/ui/views/profiles/first_run_flow_controller.h b/chro
 diff --git a/chrome/browser/ui/views/profiles/first_run_flow_controller.cc b/chrome/browser/ui/views/profiles/first_run_flow_controller.cc
 --- a/chrome/browser/ui/views/profiles/first_run_flow_controller.cc
 +++ b/chrome/browser/ui/views/profiles/first_run_flow_controller.cc
-@@ -906,11 +906,13 @@
+@@ -894,11 +894,13 @@
      ProfilePickerWebContentsHost* host,
      ClearHostClosure clear_host_callback,
      Profile* profile,
@@ -291,9 +286,9 @@ diff --git a/chrome/browser/ui/views/profiles/first_run_flow_controller.cc b/chr
        profile_(profile),
 +      lumo_upgrade_welcome_(lumo_upgrade_welcome),
        first_run_exited_callback_(std::move(first_run_exited_callback)) {
-   DCHECK(profile_);
-   DCHECK(first_run_exited_callback_);
-@@ -1029,7 +1031,14 @@
+   CHECK(profile_, base::NotFatalUntil::M162);
+   CHECK(first_run_exited_callback_, base::NotFatalUntil::M162);
+@@ -1017,7 +1019,14 @@
      }
    }
  
@@ -309,7 +304,7 @@ diff --git a/chrome/browser/ui/views/profiles/first_run_flow_controller.cc b/chr
      RegisterStep(
          Step::kWelcome,
          std::make_unique<WelcomeStepController>(
-@@ -1080,12 +1089,20 @@
+@@ -1069,12 +1078,20 @@
  }
  
  void FirstRunFlowController::OnWelcomeCompleted() {
@@ -339,7 +334,7 @@ diff --git a/chrome/browser/ui/views/profiles/first_run_flow_controller.cc b/chr
 diff --git a/chrome/browser/ui/startup/startup_browser_creator.cc b/chrome/browser/ui/startup/startup_browser_creator.cc
 --- a/chrome/browser/ui/startup/startup_browser_creator.cc
 +++ b/chrome/browser/ui/startup/startup_browser_creator.cc
-@@ -119,6 +119,7 @@
+@@ -122,6 +122,7 @@
  #endif
  
  #if BUILDFLAG(ENABLE_DICE_SUPPORT)
@@ -347,11 +342,10 @@ diff --git a/chrome/browser/ui/startup/startup_browser_creator.cc b/chrome/brows
  #include "chrome/browser/ui/startup/first_run_service.h"
  #endif
  
-@@ -482,6 +483,35 @@
-   browser_creator.AddFirstRunTabs(first_run_urls);
+@@ -530,6 +531,35 @@
    browser_creator.LaunchBrowser(command_line, profile, cur_dir, process_startup,
                                  is_first_run, /*restore_tabbed_browser=*/true);
-+}
+ }
 +
 +// Lumo (patch 0025): resume callback for the upgrade welcome,
 +// mirroring FirstRunService::OnFirstRunHasExited's status
@@ -380,15 +374,14 @@ diff --git a/chrome/browser/ui/startup/startup_browser_creator.cc b/chrome/brows
 +  browser_creator.LaunchBrowser(command_line, profile, cur_dir,
 +                                process_startup, is_first_run,
 +                                /*restore_tabbed_browser=*/true);
- }
++}
  #endif  // BUILDFLAG(ENABLE_DICE_SUPPORT)
  
-@@ -740,6 +770,25 @@
-       fre_service->OpenFirstRunIfNeeded(base::BindOnce(
-           &OpenNewWindowForFirstRun, command_line, profile, cur_dir,
+ #if BUILDFLAG(IS_CHROMEOS)
+@@ -797,6 +827,25 @@
            first_run_tabs_, process_startup, is_first_run));
-+      return;
-+    }
+       return;
+     }
 +
 +    // Lumo (patch 0025): after an upgrade to a newer Lumo build,
 +    // show the welcome flow once for existing profiles — in the
@@ -406,6 +399,8 @@ diff --git a/chrome/browser/ui/startup/startup_browser_creator.cc b/chrome/brows
 +          base::BindOnce(&OnLumoUpgradeWelcomeExited, command_line,
 +                         profile, cur_dir, first_run_tabs_,
 +                         process_startup, is_first_run)));
-       return;
-     }
++      return;
++    }
  #endif
+ 
+     StartupBrowserCreatorImpl lwp(cur_dir, command_line, this, is_first_run);

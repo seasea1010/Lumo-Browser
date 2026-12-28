@@ -1,8 +1,7 @@
 diff --git a/chrome/browser/BUILD.gn b/chrome/browser/BUILD.gn
-index f4c617f..a90742b 100644
 --- a/chrome/browser/BUILD.gn
 +++ b/chrome/browser/BUILD.gn
-@@ -854,6 +854,8 @@ source_set("core") {
+@@ -1019,6 +1019,8 @@
      "global_features.cc",
      "icon_manager.cc",
      "intranet_redirect_detector.cc",
@@ -11,19 +10,10 @@ index f4c617f..a90742b 100644
      "memory_details.cc",
      "net_benchmarking.cc",
      "platform_util_internal.cc",
-@@ -1258,6 +1260,7 @@ source_set("core") {
-     "//services/device/public/cpp/geolocation",
-     "//services/device/public/cpp/geolocation:buildflags",
-     "//services/metrics",
-+    "//services/network/public/cpp",
-     "//ui/base:ozone_buildflags",
-     "//ui/display/util",
-     "//ui/gl:buildflags",
 diff --git a/chrome/browser/chrome_browser_main.cc b/chrome/browser/chrome_browser_main.cc
-index e80b61c..e8d7d43 100644
 --- a/chrome/browser/chrome_browser_main.cc
 +++ b/chrome/browser/chrome_browser_main.cc
-@@ -43,6 +43,7 @@
+@@ -44,6 +44,7 @@
  #include "chrome/browser/gpu/chrome_browser_main_extra_parts_gpu.h"
  #include "chrome/browser/language/url_language_histogram_factory.h"
  #include "chrome/browser/lifetime/browser_shutdown.h"
@@ -31,7 +21,7 @@ index e80b61c..e8d7d43 100644
  #include "chrome/browser/media/router/chrome_media_router_factory.h"
  #include "chrome/browser/media/webrtc/media_capture_devices_dispatcher.h"
  #include "chrome/browser/media/webrtc/webrtc_log_util.h"
-@@ -1741,6 +1742,11 @@ void ChromeBrowserMainParts::PostBrowserStart() {
+@@ -1776,6 +1777,11 @@
      chrome_extra_part->PostBrowserStart();
    }
  
@@ -43,7 +33,7 @@ index e80b61c..e8d7d43 100644
    browser_process_->browser_policy_connector()->OnBrowserStarted();
  
  #if BUILDFLAG(ENABLE_PROCESS_SINGLETON)
-@@ -2245,6 +2251,12 @@ void ChromeBrowserMainParts::PostMainMessageLoopRun() {
+@@ -2279,6 +2285,12 @@
    // Android specific MessageLoop
    NOTREACHED();
  #else
@@ -57,10 +47,9 @@ index e80b61c..e8d7d43 100644
    // disconnects DBus services in its PostDestroyThreads.
    UpgradeDetector::GetInstance()->Shutdown();
 diff --git a/chrome/browser/first_run/upgrade_util_win.cc b/chrome/browser/first_run/upgrade_util_win.cc
-index fae67c5..bdd9519 100644
 --- a/chrome/browser/first_run/upgrade_util_win.cc
 +++ b/chrome/browser/first_run/upgrade_util_win.cc
-@@ -50,6 +50,7 @@
+@@ -47,6 +47,7 @@
  #include "chrome/browser/browser_process.h"
  #include "chrome/browser/chrome_process_singleton.h"
  #include "chrome/browser/first_run/upgrade_util.h"
@@ -68,7 +57,7 @@ index fae67c5..bdd9519 100644
  #include "chrome/browser/shell_integration.h"
  #include "chrome/browser/win/browser_util.h"
  #include "chrome/common/chrome_switches.h"
-@@ -491,7 +492,24 @@ bool RelaunchChromeBrowserImpl(const base::CommandLine& command_line,
+@@ -474,7 +475,24 @@
      chrome_exe_command_line.RemoveSwitch(switches::kWaitForParentHandle);
    }
  
@@ -96,7 +85,6 @@ index fae67c5..bdd9519 100644
  bool IsUpdatePendingRestart() {
 diff --git a/chrome/browser/lumo/lumo_debugger_reporter.cc b/chrome/browser/lumo/lumo_debugger_reporter.cc
 new file mode 100644
-index 0000000..85d95d0
 --- /dev/null
 +++ b/chrome/browser/lumo/lumo_debugger_reporter.cc
 @@ -0,0 +1,450 @@
@@ -552,7 +540,6 @@ index 0000000..85d95d0
 +}  // namespace lumo::debugger
 diff --git a/chrome/browser/lumo/lumo_debugger_reporter.h b/chrome/browser/lumo/lumo_debugger_reporter.h
 new file mode 100644
-index 0000000..93ce49e
 --- /dev/null
 +++ b/chrome/browser/lumo/lumo_debugger_reporter.h
 @@ -0,0 +1,64 @@

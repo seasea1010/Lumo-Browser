@@ -1,8 +1,7 @@
 diff --git a/chrome/app/generated_resources.grd b/chrome/app/generated_resources.grd
-index 977eb64..a48b001
 --- a/chrome/app/generated_resources.grd
 +++ b/chrome/app/generated_resources.grd
-@@ -100,4 +100,25 @@
+@@ -17905,6 +17905,27 @@
      <message name="IDS_LUMO_SIDEBAR_EXPAND" desc="Tooltip of the button that expands the collapsed Lumo sidebar icon bar.">
        サイドバーを展開する
      </message>
@@ -28,12 +27,12 @@ index 977eb64..a48b001
 +      <ph name="EXTENSION_NAME">$1<ex>GitHub 日本語化</ex></ph> の更新を確認できませんでした（<ph name="DETAIL">$2<ex>not newer</ex></ph>）。現在のバージョンのままにしています。
 +    </message>
      <message name="IDS_LUMO_SIDEBAR_MEDIA_TITLE" desc="Title of the Lumo sidebar media panel, which controls the currently playing media.">
+       メディア操作
+     </message>
 diff --git a/chrome/common/pref_names.h b/chrome/common/pref_names.h
-index df42bff..a48b002
 --- a/chrome/common/pref_names.h
 +++ b/chrome/common/pref_names.h
-@@ -100,5 +100,12 @@
- // The pref name is "default_apps" for backwards compatibility. This pref used
+@@ -42,6 +42,13 @@
  // to control both apps and extensions, and before that just apps.
  inline constexpr char kPreinstalledExtensions[] = "default_apps";
  
@@ -45,61 +44,60 @@ index df42bff..a48b002
 +inline constexpr char kLumoGithubExtensions[] =
 +    "lumo.github_extensions";
  // Lumo sidebar (patches 0037/0038): the URL currently shown in the
+ // sidebar web panel.
+ inline constexpr char kLumoSidebarWebPanelUrl[] =
 diff --git a/chrome/browser/ui/browser_ui_prefs.cc b/chrome/browser/ui/browser_ui_prefs.cc
-index 00057bf..a48b003
 --- a/chrome/browser/ui/browser_ui_prefs.cc
 +++ b/chrome/browser/ui/browser_ui_prefs.cc
-@@ -100,1 +100,3 @@
+@@ -177,6 +177,8 @@
+   // Lumo font settings page. Empty means the platform default.
+   registry->RegisterStringPref(prefs::kLumoUiFontFamily, std::string());
+ 
 +  // Lumo GitHub extension updater (patch 0048, task 36).
 +  registry->RegisterDictionaryPref(prefs::kLumoGithubExtensions);
    registry->RegisterBooleanPref(prefs::kWebAppCreateOnDesktop, true);
+   registry->RegisterBooleanPref(prefs::kWebAppCreateInAppsMenu, true);
+   registry->RegisterBooleanPref(prefs::kWebAppCreateInQuickLaunchBar, true);
 diff --git a/chrome/browser/BUILD.gn b/chrome/browser/BUILD.gn
-index a90742b..a48b004
 --- a/chrome/browser/BUILD.gn
 +++ b/chrome/browser/BUILD.gn
-@@ -100,7 +100,9 @@
-     "lumo/lumo_debugger_reporter.cc",
-     "lumo/lumo_debugger_reporter.h",
-     "lumo/lumo_launch_notify.cc",
+@@ -1025,6 +1025,8 @@
      "lumo/lumo_launch_notify.h",
      "lumo/lumo_ui_font.cc",
      "lumo/lumo_ui_font.h",
 +    "lumo/lumo_github_extension_updater.cc",
 +    "lumo/lumo_github_extension_updater.h",
      "lumo/lumo_upgrade_welcome.cc",
-@@ -147,2 +149,4 @@
-     "//services/network/public/cpp",
-+    "//components/crx_file",
-+    "//third_party/zlib/google:zip",
-     "//ui/base:ozone_buildflags",
+     "lumo/lumo_upgrade_welcome.h",
+     "memory_details.cc",
 diff --git a/chrome/browser/chrome_browser_main.cc b/chrome/browser/chrome_browser_main.cc
-index e80b61c..a48b005
 --- a/chrome/browser/chrome_browser_main.cc
 +++ b/chrome/browser/chrome_browser_main.cc
-@@ -100,2 +100,3 @@
+@@ -46,6 +46,7 @@
+ #include "chrome/browser/lifetime/browser_shutdown.h"
+ #include "chrome/browser/lumo/lumo_launch_notify.h"
  #include "chrome/browser/lumo/lumo_debugger_reporter.h"
 +#include "chrome/browser/lumo/lumo_github_extension_updater.h"
  #include "chrome/browser/media/router/chrome_media_router_factory.h"
-@@ -142,8 +143,13 @@
-   lumo::debugger::StartSession();
- 
-   // Lumo (patch 0046): one launch notification ping per launch
-   // (task 41). Fire-and-forget on a background thread; no-op
+ #include "chrome/browser/media/webrtc/media_capture_devices_dispatcher.h"
+ #include "chrome/browser/media/webrtc/webrtc_log_util.h"
+@@ -1788,6 +1789,11 @@
    // unless this build carries a distribution id and signing key.
    lumo::NotifyLaunchOnStartup();
-+
+ 
 +  // Lumo (patch 0048, task 36): create the GitHub extension
 +  // updater for every loaded profile so its startup check runs.
 +  // No-op for profiles with no registered repositories.
 +  lumo::github_updater::StartForLoadedProfiles();
- 
++
    browser_process_->browser_policy_connector()->OnBrowserStarted();
+ 
+ #if BUILDFLAG(ENABLE_PROCESS_SINGLETON)
 diff --git a/chrome/browser/lumo/lumo_github_extension_updater.h b/chrome/browser/lumo/lumo_github_extension_updater.h
 new file mode 100644
-index 0000000..a48b006
 --- /dev/null
 +++ b/chrome/browser/lumo/lumo_github_extension_updater.h
-@@ -100,0 +100,212 @@
+@@ -0,0 +1,212 @@
 +// Copyright 2026 seasea1010
 +// Use of this source code is governed by a BSD-style license that can be
 +// found in the LICENSE file.
@@ -314,10 +312,9 @@ index 0000000..a48b006
 +#endif  // CHROME_BROWSER_LUMO_LUMO_GITHUB_EXTENSION_UPDATER_H_
 diff --git a/chrome/browser/lumo/lumo_github_extension_updater.cc b/chrome/browser/lumo/lumo_github_extension_updater.cc
 new file mode 100644
-index 0000000..a48b007
 --- /dev/null
 +++ b/chrome/browser/lumo/lumo_github_extension_updater.cc
-@@ -100,0 +100,894 @@
+@@ -0,0 +1,894 @@
 +// Copyright 2026 seasea1010
 +// Use of this source code is governed by a BSD-style license that can be
 +// found in the LICENSE file.
@@ -1214,7 +1211,6 @@ index 0000000..a48b007
 +}  // namespace lumo::github_updater
 diff --git a/chrome/browser/ui/webui/extensions/lumo_github_extensions_handler.h b/chrome/browser/ui/webui/extensions/lumo_github_extensions_handler.h
 new file mode 100644
-index 0000000..a48b008
 --- /dev/null
 +++ b/chrome/browser/ui/webui/extensions/lumo_github_extensions_handler.h
 @@ -0,0 +1,55 @@
@@ -1275,7 +1271,6 @@ index 0000000..a48b008
 +#endif  // CHROME_BROWSER_UI_WEBUI_EXTENSIONS_LUMO_GITHUB_EXTENSIONS_HANDLER_H_
 diff --git a/chrome/browser/ui/webui/extensions/lumo_github_extensions_handler.cc b/chrome/browser/ui/webui/extensions/lumo_github_extensions_handler.cc
 new file mode 100644
-index 0000000..a48b009
 --- /dev/null
 +++ b/chrome/browser/ui/webui/extensions/lumo_github_extensions_handler.cc
 @@ -0,0 +1,131 @@
@@ -1411,31 +1406,29 @@ index 0000000..a48b009
 +
 +}  // namespace extensions
 diff --git a/chrome/browser/ui/webui/extensions/BUILD.gn b/chrome/browser/ui/webui/extensions/BUILD.gn
-index a7470a2..0f0f471 100644
 --- a/chrome/browser/ui/webui/extensions/BUILD.gn
 +++ b/chrome/browser/ui/webui/extensions/BUILD.gn
-@@ -30,6 +30,8 @@ if (enable_extensions_core) {
+@@ -30,6 +30,8 @@
        "extensions_ui.h",
        "extensions_ui_prefs.cc",
        "extensions_ui_prefs.h",
 +      "lumo_github_extensions_handler.cc",
 +      "lumo_github_extensions_handler.h",
+       "sidebar_promos.cc",
+       "sidebar_promos.h",
      ]
- 
-     public_deps = [
 diff --git a/chrome/browser/ui/webui/extensions/extensions_ui.cc b/chrome/browser/ui/webui/extensions/extensions_ui.cc
-index ff9e65c..85ed75e 100644
 --- a/chrome/browser/ui/webui/extensions/extensions_ui.cc
 +++ b/chrome/browser/ui/webui/extensions/extensions_ui.cc
-@@ -20,6 +20,7 @@
+@@ -23,6 +23,7 @@
  #include "chrome/browser/extensions/permissions_url_constants.h"
  #include "chrome/browser/profiles/profile.h"
  #include "chrome/browser/ui/ui_features.h"
 +#include "chrome/browser/ui/webui/extensions/lumo_github_extensions_handler.h"
+ #include "chrome/browser/ui/webui/extensions/sidebar_promos.h"
  #include "chrome/browser/ui/webui/favicon_source.h"
  #include "chrome/browser/ui/webui/managed_ui_handler.h"
- #include "chrome/browser/ui/webui/metrics_handler.h"
-@@ -174,6 +175,11 @@ content::WebUIDataSource* CreateAndAddExtensionsSource(Profile* profile,
+@@ -179,6 +180,11 @@
         IDS_EXTENSIONS_HOST_ACCESS_ALLOW_ON_ALL_SITES},
        {"hostAllowedHosts", IDS_EXTENSIONS_ITEM_ALLOWED_HOSTS},
        {"itemId", IDS_EXTENSIONS_ITEM_ID},
@@ -1447,7 +1440,7 @@ index ff9e65c..85ed75e 100644
        {"itemInspectViews", IDS_EXTENSIONS_ITEM_INSPECT_VIEWS},
        // NOTE: This text reads "<n> more". It's possible that it should be using
        // a plural string instead. Unfortunately, this is non-trivial since we
-@@ -610,6 +616,9 @@ ExtensionsUI::ExtensionsUI(content::WebUI* web_ui)
+@@ -626,6 +632,9 @@
        "mv2DeprecationPanelDisabledSubtitle",
        IDS_EXTENSIONS_MV2_DEPRECATION_PANEL_DISABLED_SUBTITLE);
    web_ui->AddMessageHandler(std::move(plural_string_handler));
@@ -1458,7 +1451,6 @@ index ff9e65c..85ed75e 100644
  
  ExtensionsUI::~ExtensionsUI() = default;
 diff --git a/chrome/browser/extensions/api/developer_private/extension_info_generator.cc b/chrome/browser/extensions/api/developer_private/extension_info_generator.cc
-index d941118..c02f836 100644
 --- a/chrome/browser/extensions/api/developer_private/extension_info_generator.cc
 +++ b/chrome/browser/extensions/api/developer_private/extension_info_generator.cc
 @@ -29,6 +29,7 @@
@@ -1469,7 +1461,7 @@ index d941118..c02f836 100644
  #include "chrome/browser/profiles/profile.h"
  #include "chrome/browser/ui/toolbar/toolbar_actions_model.h"
  #include "chrome/browser/ui/webui/extensions/extension_icon_source.h"
-@@ -835,6 +836,18 @@ void ExtensionInfoGenerator::FillExtensionInfo(const Extension& extension,
+@@ -834,6 +835,18 @@
        management_policy->MustRemainInstalled(&extension, nullptr);
  
    info.name = extension.name();
@@ -1488,3 +1480,15 @@ index d941118..c02f836 100644
    info.offline_enabled = OfflineEnabledInfo::IsOfflineEnabled(&extension);
  
    // Options page.
+diff --git a/chrome/browser/BUILD.gn b/chrome/browser/BUILD.gn
+--- a/chrome/browser/BUILD.gn
++++ b/chrome/browser/BUILD.gn
+@@ -1468,6 +1468,8 @@
+     "//services/device/public/cpp/geolocation",
+     "//services/device/public/cpp/geolocation:buildflags",
+     "//services/metrics",
++    "//components/crx_file",
++    "//third_party/zlib/google:zip",
+     "//ui/base:ozone_buildflags",
+     "//ui/display/util",
+     "//ui/events/blink:blink_features",

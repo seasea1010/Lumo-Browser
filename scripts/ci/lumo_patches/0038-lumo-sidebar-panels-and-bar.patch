@@ -1,27 +1,20 @@
 diff --git a/chrome/browser/ui/actions/chrome_action_id.h b/chrome/browser/ui/actions/chrome_action_id.h
-index ed48aa3..23ccb21 100644
 --- a/chrome/browser/ui/actions/chrome_action_id.h
 +++ b/chrome/browser/ui/actions/chrome_action_id.h
-@@ -100,4 +100,5 @@
+@@ -357,7 +357,8 @@
+   E(kActionSidePanelShowSideSearch) \
+   E(kActionSidePanelShowMerchantTrust) \
    E(kActionSidePanelShowTabsFromOtherDevices, \
 -    IDC_SHOW_TABS_FROM_OTHER_DEVICES_SIDE_PANEL)
 +    IDC_SHOW_TABS_FROM_OTHER_DEVICES_SIDE_PANEL) \
 +  E(kActionSidePanelShowLumoWebPanel)
  
  #define TOOLBAR_PINNABLE_ACTION_IDS \
+   E(kActionHome, IDC_HOME) \
 diff --git a/chrome/browser/ui/browser_actions.cc b/chrome/browser/ui/browser_actions.cc
-index 027ebc7..7f46411 100644
 --- a/chrome/browser/ui/browser_actions.cc
 +++ b/chrome/browser/ui/browser_actions.cc
-@@ -13,6 +13,7 @@
- #include "base/check_deref.h"
- #include "base/check_op.h"
- #include "base/command_line.h"
-+#include "base/feature_list.h"
- #include "base/functional/bind.h"
- #include "base/functional/callback_helpers.h"
- #include "base/metrics/histogram_functions.h"
-@@ -510,6 +511,19 @@ void BrowserActions::InitializeSidePanelActions() {
+@@ -621,6 +621,19 @@
              .Build());
    }
  
@@ -42,10 +35,9 @@ index 027ebc7..7f46411 100644
    std::u16string reading_mode_shortcut;
    if (GetAcceleratorForCommandId(IDC_SHOW_READING_MODE_KEYBOARD,
 diff --git a/chrome/browser/ui/side_panel/side_panel_entry_id.h b/chrome/browser/ui/side_panel/side_panel_entry_id.h
-index 3b85738..a23b1dd 100644
 --- a/chrome/browser/ui/side_panel/side_panel_entry_id.h
 +++ b/chrome/browser/ui/side_panel/side_panel_entry_id.h
-@@ -100,6 +100,7 @@
+@@ -26,6 +26,7 @@
    V(kFeed, kActionSidePanelShowFeed, "Feed")                                  \
    V(kWebView, std::nullopt, "WebView")                                        \
    V(kContextualTasks, kActionSidePanelShowContextualTasks, "ContextualTasks") \
@@ -54,15 +46,19 @@ index 3b85738..a23b1dd 100644
    V(kSideSearch, kActionSidePanelShowSideSearch, "SideSearch")                \
    V(kLens, kActionSidePanelShowLens, "Lens")                                  \
 diff --git a/chrome/browser/ui/views/frame/browser_view.cc b/chrome/browser/ui/views/frame/browser_view.cc
-index 7c8572b..1907b08 100644
 --- a/chrome/browser/ui/views/frame/browser_view.cc
 +++ b/chrome/browser/ui/views/frame/browser_view.cc
-@@ -100,2 +100,4 @@
+@@ -213,6 +213,8 @@
+ #include "chrome/browser/ui/views/sharing/sharing_dialog_view.h"
+ #include "chrome/browser/ui/views/sharing_hub/screenshot/screenshot_captured_bubble.h"
+ #include "chrome/browser/ui/views/sharing_hub/sharing_hub_bubble_view_impl.h"
 +#include "chrome/browser/ui/views/side_panel/lumo/lumo_sidebar_bar.h"
 +
  #include "chrome/browser/ui/views/side_panel/side_panel.h"
  #include "chrome/browser/ui/views/side_panel/side_panel_animation_content_view.h"
-@@ -100,3 +100,14 @@
+ #include "chrome/browser/ui/views/side_panel/side_panel_coordinator.h"
+@@ -1086,6 +1088,17 @@
+   lumo_dev_stage_label->SetFocusBehavior(views::View::FocusBehavior::NEVER);
    lumo_dev_stage_label_ = AddChildView(std::move(lumo_dev_stage_label));
  
 +  // Lumo: Floorp-style sidebar icon bar (patch 0038). Created only
@@ -77,7 +73,9 @@ index 7c8572b..1907b08 100644
 +  }
 +
  #if BUILDFLAG(IS_WIN)
-@@ -100,4 +100,37 @@
+   // Create a custom JumpList and add it to an observer of TabRestoreService
+   // so we can update the custom JumpList when a tab is added or removed.
+@@ -5169,6 +5182,39 @@
      startup_layout_state_ = StartupLayoutState::kDeferring;
    }
  
@@ -115,11 +113,13 @@ index 7c8572b..1907b08 100644
 +  }
 +
    // Lumo: keep the development-stage label pinned to the bottom-right
+   // of the contents area (Lumo patch 0008, position revised for build
+   // #33: at its old position the label covered page headings
 diff --git a/chrome/browser/ui/views/frame/browser_view.h b/chrome/browser/ui/views/frame/browser_view.h
-index bf00259..f89f690 100644
 --- a/chrome/browser/ui/views/frame/browser_view.h
 +++ b/chrome/browser/ui/views/frame/browser_view.h
-@@ -100,3 +100,11 @@
+@@ -1200,6 +1200,14 @@
+   // bottom-right of the contents area.
    raw_ptr<views::Label> lumo_dev_stage_label_ = nullptr;
  
 +  // Lumo: Floorp-style sidebar icon bar (patch 0038). Created in
@@ -131,11 +131,14 @@ index bf00259..f89f690 100644
 +  raw_ptr<views::View> lumo_sidebar_bar_ = nullptr;
 +
    // The view that contains the tabstrip, new tab button, and grab handle space.
+   raw_ptr<TabStripRegionView> horizontal_tab_strip_region_view_ = nullptr;
+ 
 diff --git a/chrome/browser/ui/views/side_panel/BUILD.gn b/chrome/browser/ui/views/side_panel/BUILD.gn
-index 2f23f23..c890a66 100644
 --- a/chrome/browser/ui/views/side_panel/BUILD.gn
 +++ b/chrome/browser/ui/views/side_panel/BUILD.gn
-@@ -100,2 +100,8 @@
+@@ -25,6 +25,12 @@
+     "history_clusters/history_clusters_side_panel_coordinator.h",
+     "history_clusters/history_clusters_tab_helper.cc",
      "history_clusters/history_clusters_tab_helper.h",
 +    "lumo/lumo_sidebar_bar.cc",
 +    "lumo/lumo_sidebar_bar.h",
@@ -144,12 +147,13 @@ index 2f23f23..c890a66 100644
 +    "lumo/lumo_web_panel_view.cc",
 +    "lumo/lumo_web_panel_view.h",
      "reading_list/read_later_side_panel_web_view.cc",
+     "reading_list/read_later_side_panel_web_view.h",
+     "reading_list/reading_list_side_panel_coordinator.cc",
 diff --git a/chrome/browser/ui/views/side_panel/lumo/lumo_sidebar_bar.cc b/chrome/browser/ui/views/side_panel/lumo/lumo_sidebar_bar.cc
 new file mode 100644
-index 0000000..0b3da5c
 --- /dev/null
 +++ b/chrome/browser/ui/views/side_panel/lumo/lumo_sidebar_bar.cc
-@@ -100,0 +100,373 @@
+@@ -0,0 +1,373 @@
 +// Copyright 2026 seasea1010
 +// Use of this source code is governed by a BSD-style license that can be
 +// found in the LICENSE file.
@@ -525,7 +529,6 @@ index 0000000..0b3da5c
 +}  // namespace lumo_sidebar
 diff --git a/chrome/browser/ui/views/side_panel/lumo/lumo_sidebar_bar.h b/chrome/browser/ui/views/side_panel/lumo/lumo_sidebar_bar.h
 new file mode 100644
-index 0000000..25c098d
 --- /dev/null
 +++ b/chrome/browser/ui/views/side_panel/lumo/lumo_sidebar_bar.h
 @@ -0,0 +1,85 @@
@@ -616,10 +619,9 @@ index 0000000..25c098d
 +#endif  // CHROME_BROWSER_UI_VIEWS_SIDE_PANEL_LUMO_LUMO_SIDEBAR_BAR_H_
 diff --git a/chrome/browser/ui/views/side_panel/lumo/lumo_sidebar_entries.cc b/chrome/browser/ui/views/side_panel/lumo/lumo_sidebar_entries.cc
 new file mode 100644
-index 0000000..c56a794
 --- /dev/null
 +++ b/chrome/browser/ui/views/side_panel/lumo/lumo_sidebar_entries.cc
-@@ -100,0 +100,42 @@
+@@ -0,0 +1,42 @@
 +// Copyright 2026 seasea1010
 +// Use of this source code is governed by a BSD-style license that can be
 +// found in the LICENSE file.
@@ -664,10 +666,9 @@ index 0000000..c56a794
 +}  // namespace lumo_sidebar
 diff --git a/chrome/browser/ui/views/side_panel/lumo/lumo_sidebar_entries.h b/chrome/browser/ui/views/side_panel/lumo/lumo_sidebar_entries.h
 new file mode 100644
-index 0000000..ab9ce05
 --- /dev/null
 +++ b/chrome/browser/ui/views/side_panel/lumo/lumo_sidebar_entries.h
-@@ -100,0 +100,22 @@
+@@ -0,0 +1,22 @@
 +// Copyright 2026 seasea1010
 +// Use of this source code is governed by a BSD-style license that can be
 +// found in the LICENSE file.
@@ -682,8 +683,8 @@ index 0000000..ab9ce05
 +
 +// Registers the Lumo sidebar entries (currently the web panel) with
 +// the window's side panel registry. Called from
-+// SidePanelHelper::PopulateGlobalEntries() while the kLumoSidebar
-+// feature is enabled (Lumo patch 0038).
++// BrowserWindowFeatures while the kLumoSidebar feature is
++// enabled (Lumo patch 0038).
 +void RegisterLumoSidebarEntries(BrowserWindowInterface* browser,
 +                                SidePanelRegistry* window_registry);
 +
@@ -692,10 +693,9 @@ index 0000000..ab9ce05
 +#endif  // CHROME_BROWSER_UI_VIEWS_SIDE_PANEL_LUMO_LUMO_SIDEBAR_ENTRIES_H_
 diff --git a/chrome/browser/ui/views/side_panel/lumo/lumo_web_panel_view.cc b/chrome/browser/ui/views/side_panel/lumo/lumo_web_panel_view.cc
 new file mode 100644
-index 0000000..7a3bda6
 --- /dev/null
 +++ b/chrome/browser/ui/views/side_panel/lumo/lumo_web_panel_view.cc
-@@ -100,0 +100,202 @@
+@@ -0,0 +1,202 @@
 +// Copyright 2026 seasea1010
 +// Use of this source code is governed by a BSD-style license that can be
 +// found in the LICENSE file.
@@ -900,7 +900,6 @@ index 0000000..7a3bda6
 +}  // namespace lumo_sidebar
 diff --git a/chrome/browser/ui/views/side_panel/lumo/lumo_web_panel_view.h b/chrome/browser/ui/views/side_panel/lumo/lumo_web_panel_view.h
 new file mode 100644
-index 0000000..f098df2
 --- /dev/null
 +++ b/chrome/browser/ui/views/side_panel/lumo/lumo_web_panel_view.h
 @@ -0,0 +1,80 @@
@@ -985,7 +984,6 @@ index 0000000..f098df2
 +
 +#endif  // CHROME_BROWSER_UI_VIEWS_SIDE_PANEL_LUMO_LUMO_WEB_PANEL_VIEW_H_
 diff --git a/chrome/browser/ui/views/side_panel/side_panel.cc b/chrome/browser/ui/views/side_panel/side_panel.cc
-index 48d9dd0..9b880cc 100644
 --- a/chrome/browser/ui/views/side_panel/side_panel.cc
 +++ b/chrome/browser/ui/views/side_panel/side_panel.cc
 @@ -8,6 +8,7 @@
@@ -996,7 +994,7 @@ index 48d9dd0..9b880cc 100644
  #include "base/functional/bind.h"
  #include "base/i18n/number_formatting.h"
  #include "base/i18n/rtl.h"
-@@ -94,6 +95,11 @@ gfx::Insets GetBorderInsets() {
+@@ -94,6 +95,11 @@
  SidePanel::HorizontalAlignment GetHorizontalAlignment(
      PrefService* pref_service,
      std::optional<SidePanelEntryId> entry_id) {
@@ -1009,7 +1007,6 @@ index 48d9dd0..9b880cc 100644
        pref_service->GetDict(prefs::kSidePanelAlignmentOverrides);
    std::optional<bool> override_value =
 diff --git a/chrome/browser/ui/views/side_panel/side_panel_helper.cc b/chrome/browser/ui/views/side_panel/side_panel_helper.cc
-index e1e7ccb..b150320 100644
 --- a/chrome/browser/ui/views/side_panel/side_panel_helper.cc
 +++ b/chrome/browser/ui/views/side_panel/side_panel_helper.cc
 @@ -4,6 +4,7 @@
@@ -1017,26 +1014,32 @@ index e1e7ccb..b150320 100644
  #include "chrome/browser/ui/views/side_panel/side_panel_helper.h"
  
 +#include "base/feature_list.h"
- #include "chrome/browser/history_clusters/history_clusters_service_factory.h"
- #include "chrome/browser/profiles/profile.h"
  #include "chrome/browser/ui/browser_actions.h"
-@@ -16,6 +17,7 @@
+ #include "chrome/browser/ui/browser_window/public/browser_window_interface.h"
+ #include "chrome/browser/ui/side_panel/side_panel_ui.h"
+diff --git a/chrome/browser/ui/browser_window/internal/browser_window_features.cc b/chrome/browser/ui/browser_window/internal/browser_window_features.cc
+--- a/chrome/browser/ui/browser_window/internal/browser_window_features.cc
++++ b/chrome/browser/ui/browser_window/internal/browser_window_features.cc
+@@ -151,6 +151,7 @@
+ #include "chrome/browser/ui/views/sharing/sharing_window_controller.h"
+ #include "chrome/browser/ui/views/side_panel/bookmarks/bookmarks_side_panel_coordinator.h"
  #include "chrome/browser/ui/views/side_panel/comments/comments_side_panel_coordinator.h"
++#include "chrome/browser/ui/views/side_panel/lumo/lumo_sidebar_entries.h"
  #include "chrome/browser/ui/views/side_panel/history/history_side_panel_coordinator.h"
  #include "chrome/browser/ui/views/side_panel/history_clusters/history_clusters_side_panel_coordinator.h"
-+#include "chrome/browser/ui/views/side_panel/lumo/lumo_sidebar_entries.h"
  #include "chrome/browser/ui/views/side_panel/reading_list/reading_list_side_panel_coordinator.h"
- #include "chrome/browser/ui/views/side_panel/tabs_from_other_devices/tabs_from_other_devices_side_panel_coordinator.h"
- #include "chrome/browser/ui/webui_browser/webui_browser.h"
-@@ -66,6 +68,11 @@ void SidePanelHelper::PopulateGlobalEntries(
-     CommentsSidePanelCoordinator::From(browser)->CreateAndRegisterEntry(
-         window_registry);
-   }
-+
-+  // Lumo (patch 0038): register the sidebar web panel entry.
-+  if (base::FeatureList::IsEnabled(features::kLumoSidebar)) {
-+    lumo_sidebar::RegisterLumoSidebarEntries(browser, window_registry);
-+  }
- }
+@@ -939,6 +940,14 @@
+       GetUserDataFactory().CreateInstance<ReadingListSidePanelCoordinator>(
+           *browser, browser, profile, browser->GetTabStripModel());
  
- // static
++  // Lumo (patch 0038): register the sidebar web panel entry. In
++  // Chromium 159 the global side panel entries are created here
++  // instead of SidePanelHelper::PopulateGlobalEntries().
++  if (base::FeatureList::IsEnabled(features::kLumoSidebar)) {
++    lumo_sidebar::RegisterLumoSidebarEntries(browser,
++                                             side_panel_registry_.get());
++  }
++
+   if (browser_view) {
+     skills_ui_window_controller_ =
+         std::make_unique<skills::SkillsUiWindowController>(browser_);

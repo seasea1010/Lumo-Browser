@@ -41,7 +41,7 @@ new file mode 100644
 index 0000000..0000000
 --- /dev/null
 +++ b/chrome/browser/lumo/lumo_launch_notify.cc
-@@ -100,0 +100,394 @@
+@@ -100,0 +100,395 @@
 +// Copyright 2026 seasea1010
 +// Use of this source code is governed by a BSD-style license that can be
 +// found in the LICENSE file.
@@ -149,8 +149,9 @@ index 0000000..0000000
 +// repeated plaintext does not produce repeated ciphertext. The URL
 +// is reconstructed only immediately before the request is built,
 +// and every buffer that held it (or the key) is wiped right after.
-+// This is obfuscation, not encryption against a live memory
-+// analysis; that limit is accepted (see GOAL task 41).
++// This is obfuscation, not secrecy: anyone with this public
++// source (or a live memory dump) can recover the endpoint.
++// That limit is accepted (see GOAL task 41).
 +// ------------------------------------------------------------------
 +constexpr std::array<uint8_t, 16> kPartA = {
 +    223, 161, 222, 214, 95, 43, 157, 91,

@@ -99,6 +99,7 @@ import argparse
 import base64
 import binascii
 import ctypes
+import difflib
 import hashlib
 import io
 import ast
@@ -147,13 +148,19 @@ DISK_ABORT_FREE_GB = 3.0
 _LOG_FILE = None
 _CURRENT_PHASE = {"phase": "startup"}
 
-# Pinned inputs. Thorium commit 382f9a88 is the main-branch commit whose
-# version.py declares THORIUM_VERSION = "156.0.8078.80" (verified locally
-# 2026-11-10). Pin both so the build is reproducible.
+# Pinned inputs. Thorium commit 9791cbe7 is the M159.0.8154.74 tag
+# commit whose version.py declares THORIUM_VERSION = "159.0.8154.74"
+# (verified locally 2026-12-21). The Chromium tarball tag is the
+# 159.0.8154.112 stable point release (same milestone; imputnet
+# publishes no .74 tarball). Pin both so the build is reproducible.
 THORIUM_REPO = "https://github.com/Alex313031/thorium.git"
-DEFAULT_THORIUM_COMMIT = "382f9a882a4dce4e308f1aef71dad6f648e5a081"
-DEFAULT_CHROMIUM_TAG = "156.0.8078.80"
+DEFAULT_THORIUM_COMMIT = "9791cbe72049cfdfc334c5e73b98ea5703346ab7"
+DEFAULT_CHROMIUM_TAG = "159.0.8154.112"
 DEPOT_TOOLS_REPO = "https://chromium.googlesource.com/chromium/tools/depot_tools.git"
+# Pinned 2026-12-21 (security plan M6): depot_tools HEAD at the
+# Chromium 159 bump, so a stage never silently picks up a newer
+# depot_tools than the one this build was prepared against.
+DEPOT_TOOLS_COMMIT = "9c3cbc719d934c8f248ad21103c06abf6997404f"
 
 # Thorium's GN output directory. setup.py copies pak/thor_ver into
 # out/thorium and the mini_installer build expects thor_ver there, so the
@@ -185,15 +192,15 @@ TARBALLS = (
     {
         "name": "base",
         "filename": "chromium-{tag}-base.tar.zst",
-        "size": 1_983_332_802,
-        "sha256": "0d3ab019bebfa7d029004a2612839e6ef5cbb1850cee4ba86987c5c25594bf33",
+        "size": 2_045_903_233,
+        "sha256": "5cbefde8276d1aecff95546279d3005a4b5bf818e08b45849c2d7be895d9ddb4",
         "sentinels": ("BUILD.gn", "DEPS", "chrome/VERSION"),
     },
     {
         "name": "win-x64",
         "filename": "chromium-{tag}-win-x64.tar.zst",
-        "size": 1_731_634_454,
-        "sha256": "68e23fac830e31542ae9f017e98c7535ad43cd64796abec774ec0e75d0c3cac3",
+        "size": 2_492_142_639,
+        "sha256": "a6a27a08fa7f8db6a5af725b84c7ceb50c411fb420afac9310ea7c44987c7af4",
         "sentinels": (
             "buildtools/win/gn.exe",
             "build/util/LASTCHANGE",
@@ -371,6 +378,26 @@ def set_output(name, value):
     # here as a fallback; GitHub deprecated it (it now raises a
     # deprecation annotation on every run), and the GITHUB_OUTPUT
     # file above is the supported channel, so it was removed.
+
+
+def write_step_summary(lines):
+    """Append lines to the GitHub Actions job summary, if any.
+
+    Security plan section 1: series entries dropped by the
+    sequential check must show up in the build summary, not only
+    buried in the stage log, so a Thorium bump that quietly loses
+    patches is visible on the run page. No-op outside GitHub
+    Actions (local runs have no summary file).
+    """
+    path = os.environ.get("GITHUB_STEP_SUMMARY")
+    if not path:
+        return
+    try:
+        with open(path, "a", encoding="utf-8") as handle:
+            handle.write("\n".join(lines) + "\n")
+    except OSError as error:
+        log(f"Could not write the job summary ({error}); "
+            "continuing without it.")
 
 
 def read_state(build_root):
@@ -1078,10 +1105,59 @@ def free_disk_space(build_root):
         log(f"Free disk: {before:.0f} GiB -> {after:.0f} GiB after cleanup.")
 
 
+def _depot_tools_head(depot_tools, env):
+    """HEAD commit of the depot_tools checkout, or None."""
+    git = find_executable("git")
+    try:
+        result = subprocess.run(
+            [git, "rev-parse", "HEAD"], cwd=depot_tools, env=env,
+            capture_output=True, text=True, timeout=120)
+    except (OSError, subprocess.SubprocessError):
+        return None
+    head = result.stdout.strip()
+    return head if result.returncode == 0 and head else None
+
+
+def _pin_depot_tools(depot_tools, env, when):
+    """Force the depot_tools checkout onto DEPOT_TOOLS_COMMIT.
+
+    Security plan M6: depot_tools used to be cloned at whatever
+    HEAD was current on the day each stage ran, so two stages of
+    one build (or two builds of one commit) could silently use
+    different build tooling. The checkout is now pinned, and the
+    pin is re-asserted after initialization because the bootstrap
+    runs with DEPOT_TOOLS_UPDATE unset (see _init_env), which is
+    exactly the mode in which depot_tools may self-update itself
+    to a newer commit. The bundled-Python bootstrap products are
+    untracked files, so checking the pinned commit back out after
+    initialization does not un-initialize the tree; that is
+    verified by the caller.
+    """
+    head = _depot_tools_head(depot_tools, env)
+    if head == DEPOT_TOOLS_COMMIT:
+        log(f"depot_tools pin verified ({when}): "
+            f"{DEPOT_TOOLS_COMMIT[:12]}")
+        return
+    git = find_executable("git")
+    log(f"depot_tools is at {head or 'an unknown commit'} "
+        f"({when}); checking out the pinned commit "
+        f"{DEPOT_TOOLS_COMMIT[:12]}.")
+    run_checked([git, "checkout", DEPOT_TOOLS_COMMIT],
+                depot_tools, env=env)
+    head = _depot_tools_head(depot_tools, env)
+    if head != DEPOT_TOOLS_COMMIT:
+        raise StageError(
+            f"depot_tools pin failed ({when}): HEAD is {head}, "
+            f"expected {DEPOT_TOOLS_COMMIT}; refusing to build "
+            "with unpinned build tooling.")
+
+
 def ensure_depot_tools(depot_tools, env, deadline):
     """Clone depot_tools if missing, then initialize it (idempotent).
 
-    A present, initialized checkout is left completely alone.
+    The checkout is pinned to DEPOT_TOOLS_COMMIT (security plan
+    M6) on every path: fresh clone, pre-existing checkout, and
+    again after initialization (whose bootstrap may self-update).
     depot_tools lives OUTSIDE the checkpoint zip, so this must run
     not only in the bootstrap phase but also when a stage resumes
     past bootstrap: the phase loop starts at the recorded phase and
@@ -1092,16 +1168,26 @@ def ensure_depot_tools(depot_tools, env, deadline):
     if not depot_tools.is_dir():
         log(f"\nCloning depot_tools into {depot_tools} "
             "(blobless partial clone; see _partial_clone)")
-        if not _partial_clone(DEPOT_TOOLS_REPO, depot_tools, env=env):
+        if not _partial_clone(DEPOT_TOOLS_REPO, depot_tools,
+                              commit=DEPOT_TOOLS_COMMIT, env=env):
             log("Partial clone of depot_tools failed; falling "
                 "back to a full clone.")
             git_clone(DEPOT_TOOLS_REPO, depot_tools)
+            _pin_depot_tools(depot_tools, env, "after full clone")
     else:
         log(f"\nUsing existing depot_tools: {depot_tools}")
+        _pin_depot_tools(depot_tools, env, "existing checkout")
     # A fresh clone is not initialized: its .bat wrappers need the
     # bundled Python (python3_bin_reldir.txt), which only appears
     # after gclient / update_depot_tools runs once.
     initialize_depot_tools(depot_tools, env, deadline)
+    _pin_depot_tools(depot_tools, env, "after initialization")
+    if not depot_tools_initialized(depot_tools):
+        raise StageError(
+            "depot_tools lost its initialization when the pinned "
+            "commit was checked back out "
+            "(python3_bin_reldir.txt missing); refusing to build "
+            "with a half-initialized depot_tools.")
 
 
 def ensure_thorium(args, ctx, deadline):
@@ -1894,6 +1980,14 @@ LUMO_SERIES_DROPS = (
     "other/ftp-support-thorium.patch",                # #67
     "other/keep-doh-enabled-on-managed-devices.patch",  # #112
     "other/thorium-first-run-welcome.patch",          # #71
+    # Security plan section 2 item 2 (2026-12-20): Thorium forces
+    # WebAudio autoplay without a user gesture on desktop; dropping
+    # the patch restores the upstream autoplay policy wholesale.
+    # The MIDI SysEx and file:// navigation reversals live inside
+    # thorium-blink-feature-defaults.patch (which carries many
+    # defaults Lumo keeps), so those two are flipped back by Lumo
+    # patch 0065 instead of a series drop.
+    "other/allow-webaudio-autoplay.patch",
 )
 
 LUMO_SB_REPORT_PATCH = "other/allow-insecure-downloads.patch"  # #121
@@ -1922,6 +2016,43 @@ def drop_lumo_series_entries(thorium_root):
             dropped.append(rel)
             continue
         kept_lines.append(raw)
+    # Assert the overrides actually took effect (security plan
+    # section 1, 2026-12-20): if Thorium renames, merges or splits
+    # one of these patches, a silent no-op here would quietly
+    # resurrect download-quarantine removal, FTP-by-default, the
+    # DoH managed-device bypass, the thorium.rocks first-run
+    # page or gesture-free WebAudio autoplay. All of them must be
+    # found and dropped, or none (a re-run
+    # on an already-edited clone, proven by the marker
+    # apply_lumo_series_overrides writes, or by the Safe Browsing
+    # hunk already being gone). Anything in between is drift and
+    # stops the build.
+    if dropped and sorted(dropped) != sorted(LUMO_SERIES_DROPS):
+        raise StageError(
+            "Lumo series overrides: expected to drop exactly "
+            f"{list(LUMO_SERIES_DROPS)}, found {dropped}; the "
+            "pinned Thorium series shape changed (a dropped patch "
+            "may have been renamed, which would silently resurrect "
+            "the behavior the audit correction removes). Refusing "
+            "to continue.")
+    if not dropped:
+        marker = thorium_root / ".lumo-series-overrides.json"
+        sb_patch = thorium_root / LUMO_SB_REPORT_PATCH
+        sb_restored = (
+            sb_patch.is_file()
+            and "MaybeSendDangerousDownloadOpenedReport"
+            not in sb_patch.read_text(encoding="utf-8"))
+        if not marker.is_file() and not sb_restored:
+            raise StageError(
+                "Lumo series overrides: none of "
+                f"{list(LUMO_SERIES_DROPS)} is in the Thorium "
+                "series and there is no record of the overrides "
+                "having run on this clone; the patches may have "
+                "been renamed upstream, which would silently "
+                "resurrect the behavior the audit corrections "
+                "remove. Refusing to continue.")
+        log("Lumo series override: drops already applied on this "
+            "clone; skipping.")
     if dropped:
         # Write bytes, not text: on the Windows CI runner, text-mode
         # writes translate "\n" to "\r\n", and a CRLF series file
@@ -2002,8 +2133,13 @@ def restore_safe_browsing_reporting(thorium_root):
 
 def apply_lumo_series_overrides(thorium_root):
     """All pre-setup edits to the Thorium clone (audit corrections)."""
-    drop_lumo_series_entries(thorium_root)
-    restore_safe_browsing_reporting(thorium_root)
+    dropped = drop_lumo_series_entries(thorium_root)
+    restored = restore_safe_browsing_reporting(thorium_root)
+    marker = thorium_root / ".lumo-series-overrides.json"
+    marker.write_text(json.dumps({
+        "dropped": list(dropped),
+        "safe_browsing_reporting_restored": bool(restored),
+    }, indent=2) + "\n", encoding="utf-8")
 
 
 LUMO_ICON_COPIES = (
@@ -2402,6 +2538,28 @@ def lumo_string_replacements(chromium_src):
     results.append(("chromium_strings_ja.xtb (FRE sign-in title, "
                     "ja)", n))
 
+    # The Thorium 2024 experiment description names the
+    # "Chrome Refresh 2023" design; the English body keeps that
+    # protected design name, but Thorium's GRD rebase renamed it
+    # to "Thorium Refresh 2023" in the ja XTB (159 real-tree
+    # run). The design name is not the product slot, so restore
+    # the upstream wording in ja. Idempotent: a re-run finds the
+    # restored form and edits nothing.
+    path = (chromium_src
+            / "chrome/app/resources/generated_resources_ja.xtb")
+    text = path.read_text(encoding="utf-8")
+    text, n = re.subn(r"Thorium Refresh 2023",
+                      "Chrome Refresh 2023", text)
+    if n == 0 and "Chrome Refresh 2023" not in text:
+        raise StageError(
+            "generated_resources_ja.xtb: neither 'Thorium "
+            "Refresh 2023' nor 'Chrome Refresh 2023' found; the "
+            "string may have drifted in the pinned Thorium.")
+    if n:
+        path.write_text(text, encoding="utf-8")
+    results.append(("generated_resources_ja.xtb (Chrome Refresh "
+                    "2023 design name, ja)", n))
+
     return results
 
 
@@ -2503,6 +2661,39 @@ LUMO_SYSTEMATIC_GRD_FILES = (
     # its product slot still says Chrome ("Try restarting
     # Chrome", ja "Chrome を再起動").
     "extensions/strings/extensions_strings.grd",
+    # 2026-12-21 full GRD/GRDP audit on the 159 tree: shipping
+    # parts of generated_resources.grd / components_strings.grd /
+    # extensions_strings.grd that were outside the list and still
+    # carried the Thorium/Chromium/Chrome product slot (sync and
+    # crashes strings live in chromium_strings.grd /
+    # components_chromium_strings.grd, already listed; these are
+    # the remaining Windows-displayable remainders). Google-
+    # flavor files (google_chrome_strings.grd and siblings),
+    # ChromeOS and Android string files are deliberately absent:
+    # they do not ship in the Windows Chromium-flavor build.
+    "chrome/app/access_code_cast_strings.grdp",
+    "chrome/app/actor_strings.grdp",
+    "chrome/app/glic_strings.grdp",
+    "chrome/app/media_router_strings.grdp",
+    "chrome/app/profiles_strings.grdp",
+    "chrome/app/skills_strings.grdp",
+    "chrome/app/support_tool_strings.grdp",
+    "components/browsing_data_strings.grdp",
+    "components/collaboration_strings.grdp",
+    "components/commerce_strings.grdp",
+    "components/contextual_cueing_strings.grdp",
+    "components/contextual_tasks_strings.grdp",
+    "components/crash_strings.grdp",
+    "components/enterprise_strings.grdp",
+    "components/history_strings.grdp",
+    "components/omnibox_pedal_ui_strings.grdp",
+    "components/omnibox_strings.grdp",
+    "components/payments_strings.grdp",
+    "components/policy_strings.grdp",
+    "components/privacy_sandbox_strings.grd",
+    "components/send_tab_to_self_strings.grdp",
+    "components/smart_tab_sharing.grdp",
+    "extensions/strings/extensions_chromium_strings.grdp",
 )
 
 # Japanese XTBs the re-keyed translations can live in. An id is
@@ -2595,7 +2786,7 @@ _CHROMIUM_WORD_RE = re.compile(
 _CHROME_WORD_RE = re.compile(
     r"(?<![A-Za-z0-9])(?<!Google )Chrome(?![A-Za-z0-9])"
     r"(?! Web Store)(?!\s*ウェブストア)(?! Refresh)"
-    r"(?! Apps)")
+    r"(?! Apps)(?! Browser Cloud)(?! Enterprise)")
 
 
 def _has_replaceable_brand_word(text):
@@ -2923,11 +3114,18 @@ def lumo_systematic_brand_pass(chromium_src):
             if not any(_has_replaceable_brand_word(t)
                        for t in nodes) or (
                     not any(_THORIUM_WORD_RE.search(t)
+                            or _CHROME_WORD_RE.search(t)
                             for t in nodes)
                     and _chromium_is_attribution(
                         "".join(nodes))):
                 # No brand word, or only attribution Chromium
-                # (open source project) which stays.
+                # (open source project) which stays. A body that
+                # ALSO carries the product slot ("Chrome is made
+                # possible by the Chromium open source project",
+                # the glic inline-cue preview text, found in the
+                # 159 real-tree run) still goes through the edit
+                # below with protect_chromium set, so only the
+                # product word moves.
                 final_ids.add(old_id)
                 continue
             if _lumo_systematic_excluded(name, content,
@@ -3051,11 +3249,14 @@ def lumo_systematic_brand_pass(chromium_src):
                 continue
             if not all(_grd_if_applies(e) for e in ifs):
                 continue
-            if not any(_THORIUM_WORD_RE.search(t) for t in nodes) \
+            if not any(_THORIUM_WORD_RE.search(t)
+                       or _CHROME_WORD_RE.search(t)
+                       for t in nodes) \
                     and _chromium_is_attribution(
                         "".join(nodes)):
                 # Attribution Chromium (open source project)
-                # stays by decision.
+                # stays by decision (but a product-slot Chrome
+                # next to it does not; see the selection above).
                 continue
             remaining += 1
     if remaining:
@@ -3069,6 +3270,96 @@ def lumo_systematic_brand_pass(chromium_src):
          "message text)", total_en),
         ("systematic ja XTB re-keying", total_ja),
     ]
+
+
+# ---------------------------------------------------------------------------
+# Hardcoded WebUI brand strings (159 real-tree audit).
+#
+# A few user-visible strings never go through GRD at all: Thorium
+# hardcodes its name into WebUI resources, so neither the targeted
+# edits nor the systematic GRD pass can see them. The 159 audit
+# found exactly these in the shipped resources: the
+# chrome://chrome-urls heading, the flags page version tooltip,
+# the version page banner title, and the offline dino game's
+# document title. Exact-string replacements, idempotent (the Lumo
+# form already present is success), loud on drift (neither form
+# present).
+#
+# The version page's mascot picture is deliberately NOT in the
+# replacement list: Lumo patch 0003 deletes the whole mascot
+# block (both the desktop IDR_PRODUCT_MASCOT picture and the
+# mobile thorium_mascot.png one, title/alt text included) before
+# this pass runs, so "Thorium Mascot" can never be present here
+# on a correctly patched tree -- an earlier audit of the
+# pre-patch Thorium tree listed it, and the pass then failed on
+# every fresh tree. Instead the pass asserts the mascot stays
+# gone (LUMO_HARDCODED_WEBUI_FORBIDDEN below): if a future
+# Thorium re-adds a mascot, or patch 0003 stops removing it, the
+# build fails loudly here rather than silently shipping the
+# Thorium mascot, and whoever bumps Thorium decides the new
+# form on purpose.
+# ---------------------------------------------------------------------------
+
+LUMO_HARDCODED_WEBUI_BRAND = (
+    ("components/webui/chrome_urls/resources/app.html.ts",
+     "<h1>Thorium URLs</h1>", "<h1>Lumo URLs</h1>"),
+    ("components/webui/chrome_urls/resources/app.html.ts",
+     "<h2>List of Thorium chrome:// URLs</h2>",
+     "<h2>List of Lumo chrome:// URLs</h2>"),
+    ("components/webui/flags/resources/app.html.ts",
+     'title="Thorium Version"', 'title="Lumo Version"'),
+    ("components/webui/version/resources/about_version.html",
+     'title="Thorium Banner"', 'title="Lumo Banner"'),
+    ("components/neterror/resources/dino_game/offline.ts",
+     "'Thorium Dino Game'", "'Lumo Dino Game'"),
+)
+
+# (relpath, forbidden substring, matched case-insensitively):
+# strings a Lumo patch removes outright, asserted absent so the
+# removal cannot silently stop working. See the section header.
+LUMO_HARDCODED_WEBUI_FORBIDDEN = (
+    ("components/webui/version/resources/about_version.html",
+     "mascot"),
+)
+
+
+def lumo_hardcoded_webui_brand_pass(chromium_src):
+    """Thorium -> Lumo in hardcoded WebUI display strings."""
+    total = 0
+    by_file = {}
+    for rel, old, new in LUMO_HARDCODED_WEBUI_BRAND:
+        by_file.setdefault(rel, []).append((old, new))
+    for rel, pairs in by_file.items():
+        path = chromium_src / rel
+        if not path.is_file():
+            raise StageError(
+                f"hardcoded WebUI brand pass: file missing: {path}")
+        text = path.read_text(encoding="utf-8")
+        changed = 0
+        for old, new in pairs:
+            if old in text:
+                changed += text.count(old)
+                text = text.replace(old, new)
+            elif new not in text:
+                raise StageError(
+                    f"hardcoded WebUI brand pass: {rel}: neither "
+                    f"{old!r} nor {new!r} found; the string may "
+                    "have drifted in the pinned Thorium.")
+        for forbidden_rel, needle in LUMO_HARDCODED_WEBUI_FORBIDDEN:
+            if forbidden_rel == rel and needle in text.lower():
+                raise StageError(
+                    f"hardcoded WebUI brand pass: {rel}: found "
+                    f"{needle!r}, which a Lumo patch is supposed "
+                    "to have removed outright (patch 0003 deletes "
+                    "the version page mascot block); the pinned "
+                    "Thorium may have re-added it or the patch "
+                    "stopped removing it. Refusing to ship it "
+                    "silently; update this pass deliberately.")
+        if changed:
+            path.write_text(text, encoding="utf-8")
+            total += changed
+    return [("hardcoded WebUI brand strings (Thorium -> Lumo)",
+             total)]
 
 
 # ---------------------------------------------------------------------------
@@ -3203,24 +3494,26 @@ def lumo_flag_entries_brand_pass(chromium_src):
 # from C++ string constants - they are NOT XTB resources (the
 # flag_descriptions.h header itself says "These messages are not
 # translated"). The full set of user-visible flag strings in the
-# pinned tree (4,074 strings, enumerated mechanically):
+# pinned tree (4,086 strings in the Chromium 159 tree, enumerated
+# mechanically; the table was re-keyed to that tree after the
+# 159 bump removed/renamed 415 of the old keys and added 419):
 #
-#   chrome/browser/flag_descriptions.h            3,156 constants
+#   chrome/browser/flag_descriptions.h            3,101 constants
 #       inline constexpr char kXxx[] inside
 #       namespace flag_descriptions (Name / Description /
 #       choice labels).
 #   components/commerce/core/flag_descriptions.cc      12
 #   components/enterprise/net/core/flag_descriptions.cc  4
-#   components/contextual_tasks/public/features.cc     48
+#   components/contextual_tasks/public/features.cc     72
 #   components/omnibox/common/omnibox_features.cc       2
 #   chrome/browser/ui/tabs/tab_group_home/constants.cc  2
 #       (const char definitions inside namespace
 #       flag_descriptions; the matching headers hold only
 #       extern declarations)
 #   chrome/browser/thorium_flag_entries.h
-#       75 entries x (name, description) = 150 literal fields.
+#       81 entries x (name, description) = 162 literal fields.
 #   chrome/browser/about_flags.cc
-#       700 FeatureVariation / Choice element labels (the first
+#       731 FeatureVariation / Choice element labels (the first
 #       literal of each element; elements whose label is a
 #       constant reference draw from the sources above).
 #
@@ -3874,6 +4167,277 @@ def _flag_translated_hunk_body(body, ja_by_id):
     return out, delta, rewrote
 
 
+# ---------------------------------------------------------------------------
+# Applied-state evidence fallback (Chromium 159 fresh-tree
+# verification, 2026-12-29).
+#
+# The reverse checks in _git_apply_both_ways require each hunk's
+# post-image to still be present CONTIGUOUSLY (-C0) or with its
+# context (full). That breaks on a completed tree whenever a
+# LATER Lumo patch inserts lines inside an earlier patch's added
+# block, or edits a few lines of a file an earlier patch created:
+# measured on the 159 fresh tree (all 64 patches applied, before
+# any branding pass ran), 10 patches failed both reverse checks
+# for exactly this reason (0017, 0019, 0022, 0028, 0037, 0038,
+# 0047, 0048, 0059, 0062 — e.g. 0060/0061 insert into the
+# lumo_embed files 0059 created, 0039 into 0038's sidebar files,
+# 0036 into 0028's tools page). The branding passes that run
+# after the patches (systematic GRD brand pass, flag translation,
+# Labs suffixes, hardcoded WebUI strings) move the post-image
+# further still. A setup phase interrupted after the patches
+# landed therefore died on resume at the first such patch,
+# even though the tree was complete.
+#
+# The fallback below is deliberately the LAST resort in
+# _git_apply_both_ways: it runs only after both reverse checks,
+# both variant checks AND the forward check have failed, so a
+# patch that can still be applied normally is always applied,
+# never skipped on loose evidence. It then asks whether the
+# patch's added lines are still present in the target files as
+# an ordered (not necessarily contiguous) subsequence, allowing
+# a small number of lines that later patches or the branding
+# passes legitimately rewrote. Lines are compared in a
+# branding-canonical form (brand words, Labs suffixes, XTB
+# translation ids and flag-translation literals normalized on
+# BOTH sides) so a post-branding tree matches the pre-branding
+# patch text. The thresholds are strict enough that a genuinely
+# unapplied or half-applied patch does not pass: every hunk must
+# be accounted for, small hunks must match completely, and the
+# overall match must be near-total. Anything short of that keeps
+# the existing loud StageError.
+# ---------------------------------------------------------------------------
+
+_BRAND_WORD_CANON_RE = re.compile(
+    r"(?<![A-Za-z0-9])(?:Thorium|Chromium|Chrome|Lumo)"
+    r"(?![A-Za-z0-9])")
+_BRAND_CANON_FILES = frozenset(
+    LUMO_SYSTEMATIC_GRD_FILES + LUMO_SYSTEMATIC_JA_XTB_FILES
+    + tuple(rel for rel, _old, _new in LUMO_HARDCODED_WEBUI_BRAND)
+    + ("chrome/browser/thorium_flag_entries.h",))
+_FLAG_TRANSLATION_FILES = frozenset(
+    rel for rel, _kind in _FLAG_TRANSLATION_SOURCES)
+# Exact-string edits lumo_string_replacements makes that the
+# brand-word canonicalization does not already cover; both forms
+# canonicalize to the same placeholder.
+_STRING_REPLACEMENT_CANON_PAIRS = (
+    ("The Thorium Authors", "seasea1010"),
+    ("The Chromium Authors", "seasea1010"),
+    ("First user", "Lumo-Test-Account"),
+)
+
+
+def _branding_canonical_line(rel, line, flag_literals):
+    """Canonical form of one line for applied-state evidence.
+
+    `flag_literals` maps relpath -> {literal value: canonical
+    value} for the flag translation pass (both the English and
+    the Japanese form map to the English form)."""
+    if rel in _FLAG_TRANSLATION_FILES:
+        mapping = flag_literals.get(rel)
+        if mapping:
+            def _canon_literal(match):
+                value = _flag_translation_unquote(match.group(0))
+                canon = mapping.get(value)
+                if canon is None:
+                    return match.group(0)
+                return _flag_translation_escape(canon)
+            line = _FLAG_TRANSLATION_LITERAL_RE.sub(
+                _canon_literal, line)
+    if rel == "chrome/browser/thorium_flag_entries.h":
+        for old_phrase, new_phrase in _FLAG_CHROMIUM_PHRASES:
+            line = line.replace(old_phrase, "\x00PHRASE\x00")
+            if new_phrase:
+                line = line.replace(new_phrase, "\x00PHRASE\x00")
+    if rel in _BRAND_CANON_FILES:
+        for old, new in _STRING_REPLACEMENT_CANON_PAIRS:
+            line = line.replace(old, "\x00STRING\x00")
+            line = line.replace(new, "\x00STRING\x00")
+        # Labs origin suffixes (generated_resources.grd names).
+        line = re.sub(r" \((?:Thorium|Lumo)\)$", "", line)
+        # Systematic-pass XTB re-keying moves the translation id.
+        line = re.sub(r'<translation id="\d+">',
+                      '<translation id="...">', line)
+        line = _BRAND_WORD_CANON_RE.sub("\x00BRAND\x00", line)
+    return line
+
+
+def _parse_patch_hunks(data):
+    """[(relpath, added_lines, removed_lines)] for a unified
+    diff, or None when the patch shape is not understood (the
+    caller then refuses the evidence fallback). Handles patches
+    without ---/+++ lines (several Lumo patches omit them) and
+    new/deleted files (relpath from the diff --git line; a
+    deleted file's relpath is marked with a leading '-')."""
+    text = data.decode("utf-8", errors="replace")
+    hunks = []
+    rel = None
+    deleted = False
+    remaining_old = remaining_new = 0
+    for line in text.split("\n"):
+        if remaining_old > 0 or remaining_new > 0:
+            if line.startswith("+"):
+                hunks[-1][1].append(line[1:])
+                remaining_new -= 1
+            elif line.startswith("-"):
+                hunks[-1][2].append(line[1:])
+                remaining_old -= 1
+            elif line.startswith("\\"):
+                pass  # "\ No newline at end of file"
+            else:
+                remaining_old -= 1
+                remaining_new -= 1
+            if remaining_old < 0 or remaining_new < 0:
+                return None
+            continue
+        if line.startswith("diff --git "):
+            # "diff --git a/<path> b/<path>"; Chromium paths
+            # carry no spaces, and the b/ side is the post-image
+            # path (for a deletion it still names the file).
+            parts = line[len("diff --git "):].split(" b/", 1)
+            if len(parts) != 2 or not parts[0].startswith("a/"):
+                return None
+            rel = parts[1].strip()
+            deleted = False
+        elif line.startswith("deleted file"):
+            deleted = True
+        elif line.startswith("+++ "):
+            target = line[4:].strip()
+            if target == "/dev/null":
+                deleted = True
+            elif target.startswith("b/"):
+                rel = target[2:]
+                deleted = False
+        elif line.startswith("@@"):
+            match = re.match(
+                r"@@ -\d+(?:,(\d+))? \+\d+(?:,(\d+))? @@", line)
+            if match is None or rel is None:
+                return None
+            remaining_old = int(match.group(1) or "1")
+            remaining_new = int(match.group(2) or "1")
+            hunks.append((("-" + rel) if deleted else rel, [], []))
+        elif line.startswith("Binary files") \
+                or line.startswith("GIT binary patch") \
+                or line.startswith("rename from") \
+                or line.startswith("rename to"):
+            return None
+    if remaining_old > 0 or remaining_new > 0 or not hunks:
+        return None
+    return hunks
+
+
+def _distinctive_lines(lines):
+    """Lines that carry real evidence: blank lines and pure
+    punctuation (braces, </message>, ...) occur in every file
+    and prove nothing."""
+    return [line for line in lines
+            if len(line.strip()) >= 4
+            and any(c.isalnum() for c in line)]
+
+
+def _patch_applied_evidence(chromium_src, data):
+    """(ok, detail): is this patch's result already in the tree,
+    allowing later insertions inside its added blocks and the
+    branding passes' rewrites? See the section header above for
+    why this exists and why it only runs as a last resort."""
+    hunks = _parse_patch_hunks(data)
+    if hunks is None:
+        return False, "patch shape not understood by the " \
+                      "evidence check"
+    flag_literals = {}
+    for key, ent in _lumo_flag_translation_entries().items():
+        if "|" not in key or not isinstance(ent, dict):
+            continue
+        rel = key.split("|", 1)[0]
+        if rel not in _FLAG_TRANSLATION_FILES:
+            continue
+        en, ja = ent.get("en"), ent.get("ja")
+        if isinstance(en, str) and isinstance(ja, str):
+            mapping = flag_literals.setdefault(rel, {})
+            mapping[en] = en
+            mapping[ja] = en
+    file_lines = {}
+
+    def canonical_file_lines(rel):
+        if rel not in file_lines:
+            path = chromium_src / rel
+            if not path.is_file():
+                file_lines[rel] = None
+            else:
+                raw = path.read_bytes().decode(
+                    "utf-8", errors="replace")
+                file_lines[rel] = [
+                    _branding_canonical_line(
+                        rel, line, flag_literals)
+                    for line in raw.split("\n")]
+        return file_lines[rel]
+
+    total = matched = 0
+    for rel, added, removed in hunks:
+        if rel.startswith("-"):
+            # Deleted file: applied means it is gone.
+            if (chromium_src / rel[1:]).is_file():
+                return False, f"{rel[1:]} should be deleted " \
+                              "but still exists"
+            continue
+        lines = canonical_file_lines(rel)
+        if lines is None:
+            return False, f"{rel} is missing from the tree"
+        distinctive = _distinctive_lines(added)
+        if not distinctive:
+            # No strong added lines (pure deletion or a generic
+            # insertion): the added lines must still be present
+            # and the distinctive removed lines must be gone.
+            present = set(lines)
+            canon_added = [
+                _branding_canonical_line(rel, line, flag_literals)
+                for line in added]
+            if any(line not in present for line in canon_added):
+                return False, f"{rel}: a hunk with no " \
+                              "distinctive added lines is not " \
+                              "present in the tree"
+            canon_removed = [
+                _branding_canonical_line(rel, line, flag_literals)
+                for line in _distinctive_lines(removed)]
+            if any(line in present for line in canon_removed):
+                return False, f"{rel}: a deletion hunk's " \
+                              "removed lines are still present"
+            continue
+        canon_added = [
+            _branding_canonical_line(rel, line, flag_literals)
+            for line in distinctive]
+        matcher = difflib.SequenceMatcher(
+            None, canon_added, lines, autojunk=False)
+        hunk_matched = sum(
+            block.size for block in matcher.get_matching_blocks())
+        misses = len(canon_added) - hunk_matched
+        # Small hunks (registrations, includes, one-line hooks)
+        # must mostly match: a wholly missing one is exactly
+        # what a half-applied patch looks like, while a later
+        # patch renaming one of two added lines is legitimate
+        # (measured on the 159 tree: 1 of 2 in
+        # chrome_action_id.h). Larger hunks may lose a few
+        # lines to later patches editing the block (measured
+        # worst case: 2 of 16).
+        allowed = len(canon_added) // 2 \
+            if len(canon_added) <= 3 else max(
+                2, int(0.05 * len(canon_added)))
+        if misses > allowed:
+            return False, (
+                f"{rel}: only {hunk_matched} of "
+                f"{len(canon_added)} distinctive added lines "
+                "are present in order")
+        total += len(canon_added)
+        matched += hunk_matched
+    if total == 0:
+        return False, "patch adds no distinctive lines"
+    if matched < total - max(4, int(0.02 * total)):
+        return False, (
+            f"only {matched} of {total} distinctive added "
+            "lines are present in order overall")
+    return True, (f"{matched} of {total} distinctive added "
+                  "lines present in order")
+
+
 def _git_apply_both_ways(git, chromium_src, patch_path, env, deadline):
     """git apply with a both-ways idempotency check.
 
@@ -3909,6 +4473,15 @@ def _git_apply_both_ways(git, chromium_src, patch_path, env, deadline):
     checks are retried against a translation-carrying variant
     of the patch, alone and combined with the suffix variant
     (see _flag_translated_patch_variant).
+
+    A fifth, last-resort fallback runs only after the forward
+    check has ALSO failed: later patches inserting inside this
+    patch's added blocks (and the branding passes rewriting
+    them) break every reverse check above even on a complete
+    tree, so _patch_applied_evidence checks that the added
+    lines are still present in order, in branding-canonical
+    form. A patch that still applies forward is always applied,
+    never skipped on that looser evidence.
 
     A patch file with CRLF line endings can never apply to the LF
     tree (git apply matches context byte-for-byte), so it is
@@ -4004,10 +4577,18 @@ def _git_apply_both_ways(git, chromium_src, patch_path, env, deadline):
                 chromium_src, env=env, timeout_at=deadline)
             log(f"Lumo branding: applied {rel}.")
             return True
+        ok, detail = _patch_applied_evidence(
+            chromium_src, patch_arg.read_bytes())
+        if ok:
+            log(f"Lumo branding: {rel} already applied "
+                f"(added-line evidence: {detail}; later "
+                "patches or the branding passes have since "
+                "edited its post-image); skipping.")
+            return False
         raise StageError(
             f"Lumo branding patch {rel} neither applies nor is "
-            "already applied; the post-Thorium tree may have "
-            "drifted.")
+            f"already applied ({detail}); the post-Thorium "
+            "tree may have drifted.")
     finally:
         if temp_dir is not None:
             temp_dir.cleanup()
@@ -4113,7 +4694,21 @@ def write_lumo_lock_config(chromium_src, environ=None):
     build proceeds with the lock disabled (an empty-hash header),
     so a build without the secret — someone else's fork, a lost
     secret — still produces a working browser instead of one locked
-    with an unknown password.
+    with an unknown password. The exception is the official build:
+    when LUMO_REQUIRE_SECRETS is set (security plan section 4 item
+    B1 / section 3 item A2(a), the same switch that makes the
+    signing step fail on missing signing secrets), an unset
+    LUMO_LOCK_HASH is a StageError, so the official build can
+    never silently ship with the lock disabled. The workflow sets
+    the switch; forks that do not set it keep the lenient path.
+
+    Scope note (security plan section 3, A1/A2/A11 notes): this
+    lock stops a leaked copy of the browser from being launched;
+    it is not data protection. The profile data is not encrypted,
+    the unlock token is a plain file in the profile, and the
+    embedded H2 can be brute-forced offline at single-SHA-256
+    speed. DPAPI wrapping and hash stretching are the planned
+    second batch, not something this header provides today.
 
     The second password gets its OWN header, not new constants in
     the first one: a tree set up before the second password
@@ -4145,6 +4740,13 @@ def write_lumo_lock_config(chromium_src, environ=None):
 
     raw = (environ.get("LUMO_LOCK_HASH") or "").strip()
     salt_hex, hash_hex = _parse_lumo_lock_hash(raw, "LUMO_LOCK_HASH")
+    if not raw and (environ.get("LUMO_REQUIRE_SECRETS") or "").strip() \
+            in ("1", "true", "True"):
+        raise StageError(
+            "LUMO_REQUIRE_SECRETS is set (official build) but "
+            "LUMO_LOCK_HASH is not; refusing to ship a build with "
+            "the startup password lock silently disabled "
+            "(security plan B1/A2(a)).")
     if not raw:
         log("Lumo startup lock: LUMO_LOCK_HASH is not set; "
             "building with the startup password lock DISABLED.")
@@ -4390,6 +4992,8 @@ def apply_lumo_branding(args, ctx, deadline):
     for desc, n in lumo_string_replacements(chromium_src):
         log(f"Lumo branding: {desc}: {n} replacement(s).")
     for desc, n in lumo_systematic_brand_pass(chromium_src):
+        log(f"Lumo branding: {desc}: {n} replacement(s).")
+    for desc, n in lumo_hardcoded_webui_brand_pass(chromium_src):
         log(f"Lumo branding: {desc}: {n} replacement(s).")
     for desc, n in lumo_flag_entries_brand_pass(chromium_src):
         log(f"Lumo branding: {desc}: {n} replacement(s).")
@@ -4682,6 +5286,22 @@ def phase_setup(args, ctx, deadline):
     apply_lumo_series_overrides(thorium_root)
     dropped_sequential = verify_series_sequentially(
         thorium_root, chromium_src)
+    # Security plan section 1: always surface the dropped series
+    # entries in the job summary (empty list included), so a
+    # Thorium bump that loses patches cannot hide in the log.
+    summary = ["## Lumo series check", ""]
+    if dropped_filter or dropped_sequential:
+        summary.append("Thorium series entries dropped before setup:")
+        summary += [f"- `{rel}` (targets absent from the tree)"
+                    for rel, _missing in dropped_filter]
+        summary += [f"- `{rel}` (failed sequential apply check)"
+                    for rel in dropped_sequential]
+    else:
+        summary.append("No Thorium series entries were dropped by "
+                       "the presence filter or the sequential "
+                       "apply check.")
+    summary.append("")
+    write_step_summary(summary)
     log(f"\nApplying Thorium setup for profile --{args.profile} "
         "(overlays, patch series, GRD rebase).")
     run_checked(
@@ -6807,105 +7427,45 @@ def _resume_fixup_launch_notify_files(chromium_src):
             )
 
 
+
 def apply_lumo_resume_fixups(ctx):
-    """Bring a resumed build-phase tree up to the fixed patches.
+    """Minimal integrity checks on a resumed build-phase tree.
 
-    Runs at the top of phase_build; see the section comment above.
-    Every fixup is byte-level (read_bytes/write_bytes, so no CRLF
-    can creep in on the Windows runner) and idempotent, and each
-    one is three-way:
+    Minimized for the Chromium 159 bump (2026-12-21). This used to
+    carry ~1700 lines of byte-level spot-fixes that rewrote a
+    resumed tree from the patches current at its setup time to the
+    patches current at resume time (builds #19-#33). That job is
+    now done, more strictly, by verify_setup_fingerprint(), which
+    phase_build runs BEFORE this function: the fingerprint hashes
+    stage.py itself and every Lumo patch, so a checkpoint whose
+    setup ran with different inputs is refused outright, and a
+    checkpoint that passes already carries exactly the current
+    patches. Every spot-fix could therefore only ever find its
+    target "already fixed" -- except on a tree whose upstream
+    bytes moved (the 159 bump), where the three-way check would
+    find neither the pre-fix nor the fixed form and kill a healthy
+    build. The replacement/insertion tables below are kept for
+    reference but are no longer applied; delete them once a 159
+    build has shipped.
 
-    * pre-fix bytes present -> replace them and log loudly;
-    * only fixed bytes present -> already fixed, no-op (the normal
-      from-scratch path: setup applied the fixed patches);
-    * neither -> StageError. Compiling an unexpected tree would
-      either fail hours later with the original errors or, worse,
-      silently build something unverified.
-
-    A target file missing entirely is likewise a StageError: the
-    checkpoint the stage resumed from is incomplete.
+    What remains are the two checks that are not anchor-fragile
+    and guard security-relevant shape: patch 0046's launch-notify
+    sources must exist, and the startup lock must not be the
+    pre-A-01 forgeable-token version.
     """
     chromium_src = ctx["chromium_src"]
     _resume_fixup_launch_notify_files(chromium_src)
-    # The settings_main.ts Monitor import goes first: the patch
-    # 0047 replacement for the same file (the hub/font imports)
-    # anchors on the import block WITH the Monitor import in it.
-    main_path = chromium_src / _LUMO_MONITOR_MAIN_REL
-    if not main_path.is_file():
+    main_win_path = chromium_src / _CHROME_BROWSER_MAIN_WIN_REL
+    if not main_win_path.is_file():
         raise StageError(
-            f"Resume fixup: expected settings_main.ts is missing: "
-            f"{main_path}; the checkpoint this stage resumed from "
-            f"is incomplete."
+            f"Resume fixup: expected source file is missing: "
+            f"{main_win_path}; the checkpoint this stage resumed "
+            f"from is incomplete."
         )
-    main_data = main_path.read_bytes()
-    main_original = main_data
-    main_data = _resume_fixup_lumo_monitor_import(
-        main_data, _LUMO_MONITOR_MAIN_REL)
-    if main_data != main_original:
-        main_path.write_bytes(main_data)
-        log(f"Resume fixup: rewrote {main_path}.")
-    replacements = {}
-    for rel_path, old, new, what in _LUMO_RESUME_FIXUP_REPLACEMENTS:
-        replacements.setdefault(rel_path, []).append((old, new, what))
-    insertions = {}
-    for rel_path, anchor, block, marker, before, what in \
-            _LUMO_RESUME_FIXUP_INSERTIONS:
-        insertions.setdefault(rel_path, []).append(
-            (anchor, block, marker, before, what))
-    target_rels = [_PEOPLE_HANDLER_REL, _BROWSER_VIEW_REL,
-                   _PROFILE_IMPL_REL, _BROWSER_COMMAND_CONTROLLER_REL,
-                   _LUMO_MONITOR_HANDLER_REL,
-                   _LUMO_DEBUGGER_REPORTER_REL, _SETTINGS_MENU_REL,
-                   _SETTINGS_STRINGS_REL, _LUMO_MONITOR_PAGE_REL,
-                   _SIGN_IN_PROMO_REFRESH_CSS_REL,
-                   _SIGN_IN_PROMO_REFRESH_HTML_REL, _INTRO_APP_CSS_REL,
-                   _PRODUCT_LOGO_ANIMATION_REL, _THORIUM_URL_UTILS_REL,
-                   _THORIUM_EASTER_EGGS_REL,
-                   _CHROME_BROWSER_MAIN_WIN_REL]
-    for rel_path in list(replacements) + list(insertions):
-        if rel_path not in target_rels:
-            target_rels.append(rel_path)
-    for rel_path in target_rels:
-        path = chromium_src / rel_path
-        if not path.is_file():
-            raise StageError(
-                f"Resume fixup: expected source file is missing: "
-                f"{path}; the checkpoint this stage resumed from "
-                f"is incomplete."
-            )
-        data = path.read_bytes()
-        original = data
-        if rel_path == _CHROME_BROWSER_MAIN_WIN_REL:
-            _resume_fixup_reject_pre_a01_lock(data, rel_path)
-        for old, new, what in replacements.get(rel_path, []):
-            data = _resume_fixup_replace(data, old, new, what, rel_path)
-        for anchor, block, marker, before, what in \
-                insertions.get(rel_path, []):
-            data = _resume_fixup_insert(
-                data, anchor, block, marker, before, what, rel_path)
-        if rel_path == _PEOPLE_HANDLER_REL:
-            data = _resume_fixup_sync_snapshot_include(data, rel_path)
-        if rel_path == _CHROME_BROWSER_MAIN_WIN_REL:
-            data = _resume_fixup_lock_entry_struct(data, rel_path)
-        if data != original:
-            path.write_bytes(data)
-            log(f"Resume fixup: rewrote {path}.")
-    spec_path = chromium_src / _LUMO_TOOLS_GRIT_SPEC_REL
-    if not spec_path.is_file():
-        raise StageError(
-            f"Resume fixup: expected resource_ids.spec is missing: "
-            f"{spec_path}; the checkpoint this stage resumed from "
-            f"is incomplete."
-        )
-    spec_data = spec_path.read_bytes()
-    spec_original = spec_data
-    spec_data = _resume_fixup_grit_spec_entry(
-        spec_data, _LUMO_TOOLS_GRIT_SPEC_REL)
-    if spec_data != spec_original:
-        spec_path.write_bytes(spec_data)
-        log(f"Resume fixup: rewrote {spec_path}.")
-    log("Resume fixups complete.")
-
+    _resume_fixup_reject_pre_a01_lock(
+        main_win_path.read_bytes(), _CHROME_BROWSER_MAIN_WIN_REL)
+    log("Resume fixups complete (minimized set; the setup "
+        "fingerprint is the stale-checkpoint guard).")
 
 # ---------------------------------------------------------------------------
 # Preflight fail-fast checks (build #30 optimization)

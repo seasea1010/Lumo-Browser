@@ -1,8 +1,9 @@
 # args.gn.example — Lumo Windows x64 Release 用 GN 引数ひな形
 #
-# 元：Thorium の win_args.gn（Chromium 156 / Thorium 156.0.8078.80 時点）。
+# 元：Thorium の win_args.gn（Chromium 159 / Thorium 159.0.8154.74 時点）。
+# 全引数が159実ツリーに実在することを2026-12-21に照合済み（既存70件。safe_browsing_modeも159のdeclare_argsで確認済み）。
 # 使い方：このファイルを Chromium src の out/thorium/args.gn としてコピーする。
-# CI では Secrets から API キーを注入してから gn gen する。
+# GitHub Actions では Secrets から API キーを注入してから gn gen する。
 #
 # 注意：google_api_key / google_default_client_id / google_default_client_secret
 # はここでは空欄のままにすること。本物のキーは絶対にコミットしない。
@@ -26,6 +27,11 @@ exclude_unwind_tables = true
 enable_iterator_debugging = false
 disable_fieldtrial_testing_config = true
 enable_reporting = false
+# Safe Browsingをビルド時に明示固定（159既定と同じ1=デスクトップ完全版）。
+# 標準保護が既定・強化保護は既定OFFであることは159実ツリーの
+# safe_browsing_prefs.ccで確認済み（kSafeBrowsingEnabled=true、
+# kSafeBrowsingEnhanced=false）。強化保護は全URL送信のため入れない。
+safe_browsing_mode = 1
 enable_resource_allowlist_generation = false
 enable_profiling = false
 is_component_build = false
@@ -58,7 +64,9 @@ enable_library_cdms = true
 enable_widevine = true
 bundle_widevine_cdm = true
 enable_cdm_storage_id = true
-enable_rlz = true
+# セキュリティ第1弾（2026-12-21）：RLZはGoogleブランド向けの追跡部品で、
+# Chromiumブランドでは不活性の可能性が高いが、明示的に切る。失うものなし。
+enable_rlz = false
 ignore_missing_widevine_signing_cert = true
 enable_media_drm_storage = true
 enable_hangout_services_extension = false

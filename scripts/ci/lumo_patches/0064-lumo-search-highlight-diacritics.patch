@@ -1,0 +1,35 @@
+diff --git a/ui/webui/resources/js/search_highlight_utils.ts b/ui/webui/resources/js/search_highlight_utils.ts
+--- a/ui/webui/resources/js/search_highlight_utils.ts
++++ b/ui/webui/resources/js/search_highlight_utils.ts
+@@ -174,5 +174,29 @@
+ }
+ 
+ export function stripDiacritics(text: string): string {
+-  return text.normalize('NFD').replace(/[\u0300-\u036f]/g, '');
+-}
++  // Lumo (patch 0064): the result MUST have the same length (in
++  // UTF-16 code units) as the input. Callers search the stripped
++  // text and then apply the match ranges to the ORIGINAL text
++  // (see highlight() above and settings search), so any length
++  // change shifts the yellow highlight sideways. The upstream
++  // one-liner broke that for Japanese: NFD decomposes voiced and
++  // semi-voiced kana (e.g. U+30C7) into base kana + U+3099/U+309A,
++  // which the combining-mark strip does not remove, so every such
++  // kana before a match pushed the highlight one character right
++  // (searching settings for a word after voiced kana highlighted
++  // the wrong characters). Hangul syllables expanded even more.
++  // Strip per code point instead, also removing U+3099/U+309A,
++  // recompose with NFC (Hangul jamo recompose to the original
++  // syllable), and keep the original character whenever stripping
++  // would change its length (standalone combining marks, scripts
++  // whose decomposition does not recompose): identical text still
++  // matches identically, and indices always line up.
++  let result = '';
++  for (const char of text) {
++    const stripped = char.normalize('NFD')
++                         .replace(/[\u0300-\u036f\u3099\u309a]/g, '')
++                         .normalize('NFC');
++    result += stripped.length === char.length ? stripped : char;
++  }
++  return result;
++}

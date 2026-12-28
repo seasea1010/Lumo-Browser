@@ -1,8 +1,7 @@
 diff --git a/chrome/app/generated_resources.grd b/chrome/app/generated_resources.grd
-index 9895389..ee4eb31 100644
 --- a/chrome/app/generated_resources.grd
 +++ b/chrome/app/generated_resources.grd
-@@ -19223,6 +19223,15 @@ Please help our engineers fix this problem. Tell us what happened right before y
+@@ -17914,6 +17914,15 @@
      <message name="IDS_EXTENSIONS_LUMO_GITHUB_DETAIL_TITLE" desc="Heading of the GitHub auto-update section on an extension's detail page on chrome://extensions.">
        GitHub 自動更新 (Lumo)
      </message>
@@ -19,10 +18,9 @@ index 9895389..ee4eb31 100644
        拡張機能を更新しました
      </message>
 diff --git a/chrome/browser/extensions/api/developer_private/developer_private_functions.cc b/chrome/browser/extensions/api/developer_private/developer_private_functions.cc
-index b675715..57ace31 100644
 --- a/chrome/browser/extensions/api/developer_private/developer_private_functions.cc
 +++ b/chrome/browser/extensions/api/developer_private/developer_private_functions.cc
-@@ -1135,7 +1135,9 @@ void DeveloperPrivateInstallDroppedFileFunction::ShowSelectFileDialog() {
+@@ -1137,7 +1137,9 @@
    select_file_dialog_ = ui::SelectFileDialog::Create(
        this, std::make_unique<ChromeSelectFilePolicy>(web_contents));
    ui::SelectFileDialog::FileTypeInfo types;
@@ -33,7 +31,7 @@ index b675715..57ace31 100644
    // Some Android providers report CRX files as application/octet-stream.
    // Keep the picker usable for those providers; validate the name below.
    types.include_all_files = true;
-@@ -1187,8 +1189,12 @@ void DeveloperPrivateInstallDroppedFileFunction::StartInstall(
+@@ -1189,8 +1191,12 @@
      Finish(NoArguments());
      return;
    }
@@ -49,10 +47,9 @@ index b675715..57ace31 100644
    }
    auto prompt = std::make_unique<ExtensionInstallPrompt>(
 diff --git a/chrome/browser/resources/extensions/drag_and_drop_handler.ts b/chrome/browser/resources/extensions/drag_and_drop_handler.ts
-index 6205d90..23cd538 100644
 --- a/chrome/browser/resources/extensions/drag_and_drop_handler.ts
 +++ b/chrome/browser/resources/extensions/drag_and_drop_handler.ts
-@@ -69,7 +69,7 @@ export class DragAndDropHandler implements DragWrapperDelegate {
+@@ -69,7 +69,7 @@
      if (item?.kind === 'file' && entry && entry.isDirectory) {
        handled = true;
        this.handleDirectoryDrop_();
@@ -62,10 +59,9 @@ index 6205d90..23cd538 100644
        // navigate the browser normally.
        handled = true;
 diff --git a/chrome/browser/resources/extensions/service.ts b/chrome/browser/resources/extensions/service.ts
-index b3d5a58..29f99cb 100644
 --- a/chrome/browser/resources/extensions/service.ts
 +++ b/chrome/browser/resources/extensions/service.ts
-@@ -40,6 +40,7 @@ export interface ServiceInterface extends ActivityLogDelegate,
+@@ -40,6 +40,7 @@
        intervalHours: number): Promise<string>;
    lumoGithubSetUpdateInterval(id: string, intervalHours: number): void;
    lumoGithubGetInfo(id: string): Promise<LumoGithubInfo>;
@@ -73,7 +69,7 @@ index b3d5a58..29f99cb 100644
    getExtensionSize(id: string): Promise<string>;
    dismissSafetyHubExtensionsMenuNotification(): void;
    dismissMv2DeprecationNotice(): void;
-@@ -441,6 +442,10 @@ export class Service implements ServiceInterface {
+@@ -441,6 +442,10 @@
      return sendWithPromise('lumoGithubGetInfo', id);
    }
  
@@ -85,10 +81,9 @@ index b3d5a58..29f99cb 100644
      // Attempt to load an unpacked extension, optionally as another attempt at
      // a previously-specified load.
 diff --git a/chrome/browser/resources/extensions/toolbar.html.ts b/chrome/browser/resources/extensions/toolbar.html.ts
-index 2208760..5f83a24 100644
 --- a/chrome/browser/resources/extensions/toolbar.html.ts
 +++ b/chrome/browser/resources/extensions/toolbar.html.ts
-@@ -53,6 +53,13 @@ ${this.showPackDialog_ ? html`
+@@ -53,6 +53,13 @@
          ${this.i18n('lumoGithubAddButton')}
        </cr-button>
        <extensions-github-dialog></extensions-github-dialog>
@@ -103,10 +98,9 @@ index 2208760..5f83a24 100644
          title="$i18n{toolbarUpdateNowTooltip}">
        $i18n{toolbarUpdateNow}
 diff --git a/chrome/browser/resources/extensions/toolbar.ts b/chrome/browser/resources/extensions/toolbar.ts
-index ca9f12d..1ecf17b 100644
 --- a/chrome/browser/resources/extensions/toolbar.ts
 +++ b/chrome/browser/resources/extensions/toolbar.ts
-@@ -19,6 +19,7 @@ import type {PropertyValues} from 'chrome://resources/lit/v3_0/lit.rollup.js';
+@@ -19,6 +19,7 @@
  import {TOAST_DURATION_MS} from './item_util.js';
  import {getCss} from './toolbar.css.js';
  import './github_dialog.js';
@@ -114,7 +108,7 @@ index ca9f12d..1ecf17b 100644
  import {getHtml} from './toolbar.html.js';
  
  export interface ToolbarDelegate {
-@@ -70,6 +71,13 @@ export class ExtensionsToolbarElement extends ExtensionsToolbarElementBase {
+@@ -70,6 +71,13 @@
    protected onLumoGithubAddClick_() {
      this.shadowRoot.querySelector('extensions-github-dialog')!.show();
    }
@@ -129,31 +123,29 @@ index ca9f12d..1ecf17b 100644
      return 'extensions-toolbar';
    }
 diff --git a/chrome/browser/ui/webui/extensions/BUILD.gn b/chrome/browser/ui/webui/extensions/BUILD.gn
-index 0f0f471..5359d4e 100644
 --- a/chrome/browser/ui/webui/extensions/BUILD.gn
 +++ b/chrome/browser/ui/webui/extensions/BUILD.gn
-@@ -32,6 +32,8 @@ if (enable_extensions_core) {
+@@ -32,6 +32,8 @@
        "extensions_ui_prefs.h",
        "lumo_github_extensions_handler.cc",
        "lumo_github_extensions_handler.h",
 +      "lumo_xpi_extensions_handler.cc",
 +      "lumo_xpi_extensions_handler.h",
+       "sidebar_promos.cc",
+       "sidebar_promos.h",
      ]
- 
-     public_deps = [
 diff --git a/chrome/browser/ui/webui/extensions/extensions_ui.cc b/chrome/browser/ui/webui/extensions/extensions_ui.cc
-index 85ed75e..37e742a 100644
 --- a/chrome/browser/ui/webui/extensions/extensions_ui.cc
 +++ b/chrome/browser/ui/webui/extensions/extensions_ui.cc
-@@ -21,6 +21,7 @@
- #include "chrome/browser/profiles/profile.h"
+@@ -25,6 +25,7 @@
  #include "chrome/browser/ui/ui_features.h"
  #include "chrome/browser/ui/webui/extensions/lumo_github_extensions_handler.h"
+ #include "chrome/browser/ui/webui/extensions/sidebar_promos.h"
 +#include "chrome/browser/ui/webui/extensions/lumo_xpi_extensions_handler.h"
  #include "chrome/browser/ui/webui/favicon_source.h"
  #include "chrome/browser/ui/webui/managed_ui_handler.h"
  #include "chrome/browser/ui/webui/metrics_handler.h"
-@@ -180,6 +181,7 @@ content::WebUIDataSource* CreateAndAddExtensionsSource(Profile* profile,
+@@ -185,6 +186,7 @@
         IDS_EXTENSIONS_LUMO_GITHUB_DIALOG_TITLE},
        {"lumoGithubDetailTitle",
         IDS_EXTENSIONS_LUMO_GITHUB_DETAIL_TITLE},
@@ -161,7 +153,7 @@ index 85ed75e..37e742a 100644
        {"itemInspectViews", IDS_EXTENSIONS_ITEM_INSPECT_VIEWS},
        // NOTE: This text reads "<n> more". It's possible that it should be using
        // a plural string instead. Unfortunately, this is non-trivial since we
-@@ -619,6 +621,10 @@ ExtensionsUI::ExtensionsUI(content::WebUI* web_ui)
+@@ -635,6 +637,10 @@
    // Lumo (patch 0048, task 36): the GitHub updater's messages.
    web_ui->AddMessageHandler(
        std::make_unique<LumoGithubExtensionsHandler>(profile));
@@ -174,7 +166,6 @@ index 85ed75e..37e742a 100644
  ExtensionsUI::~ExtensionsUI() = default;
 diff --git a/chrome/browser/ui/webui/extensions/lumo_xpi_extensions_handler.cc b/chrome/browser/ui/webui/extensions/lumo_xpi_extensions_handler.cc
 new file mode 100644
-index 0000000..0aa4eec
 --- /dev/null
 +++ b/chrome/browser/ui/webui/extensions/lumo_xpi_extensions_handler.cc
 @@ -0,0 +1,124 @@
@@ -304,7 +295,6 @@ index 0000000..0aa4eec
 +}  // namespace extensions
 diff --git a/chrome/browser/ui/webui/extensions/lumo_xpi_extensions_handler.h b/chrome/browser/ui/webui/extensions/lumo_xpi_extensions_handler.h
 new file mode 100644
-index 0000000..525cd02
 --- /dev/null
 +++ b/chrome/browser/ui/webui/extensions/lumo_xpi_extensions_handler.h
 @@ -0,0 +1,71 @@
@@ -380,10 +370,9 @@ index 0000000..525cd02
 +
 +#endif  // CHROME_BROWSER_UI_WEBUI_EXTENSIONS_LUMO_XPI_EXTENSIONS_HANDLER_H_
 diff --git a/extensions/browser/extension_util.cc b/extensions/browser/extension_util.cc
-index 7f5cb29..8d30d45 100644
 --- a/extensions/browser/extension_util.cc
 +++ b/extensions/browser/extension_util.cc
-@@ -603,6 +603,17 @@ bool IsExtensionDownload(const download::DownloadItem& download_item) {
+@@ -658,6 +658,17 @@
    if (download_item.GetMimeType() == Extension::kMimeType) {
      return true;
    }

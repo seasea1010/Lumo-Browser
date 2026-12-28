@@ -46,7 +46,7 @@ diff --git a/chrome/browser/lumo_embed/lumo_embed_input.cc b/chrome/browser/lumo
 new file mode 100644
 --- /dev/null
 +++ b/chrome/browser/lumo_embed/lumo_embed_input.cc
-@@ -0,0 +1,200 @@
+@@ -0,0 +1,205 @@
 +// Copyright 2026 seasea1010
 +// Use of this source code is governed by a BSD-style license that can be
 +// found in the LICENSE file.
@@ -222,11 +222,16 @@ new file mode 100644
 +        browser && browser->GetTabStripModel()
 +            ? browser->GetTabStripModel()->GetActiveWebContents()
 +            : nullptr;
-+    if (url.is_valid() && web_contents) {
++    // Security plan A6(b): embed navigate is http/https only; a
++    // host (or a same-user process that squatted the pipe) must
++    // not drive the tab to chrome:// or other privileged URLs.
++    if (url.is_valid() &&
++        (url.SchemeIs("http") || url.SchemeIs("https")) &&
++        web_contents) {
 +      content::NavigationController::LoadURLParams params(url);
 +      web_contents->GetController().LoadURLWithParams(params);
 +    } else {
-+      LOG(WARNING) << "Lumo embed input: bad navigate: " << line;
++      LOG(WARNING) << "Lumo embed input: bad navigate (rejected)";
 +    }
 +    return true;
 +  }

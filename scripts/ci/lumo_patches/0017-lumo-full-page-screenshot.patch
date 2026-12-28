@@ -1,11 +1,10 @@
 diff --git a/chrome/app/chrome_command_ids.h b/chrome/app/chrome_command_ids.h
-index b8e2810..52d3f34 100644
 --- a/chrome/app/chrome_command_ids.h
 +++ b/chrome/app/chrome_command_ids.h
-@@ -296,6 +296,9 @@
- #define IDC_SHOW_TABS_FROM_OTHER_DEVICES_SIDE_PANEL 40304
+@@ -288,6 +288,9 @@
  #define IDC_CHROME_ENTERPRISE_RELEASE_NOTES 40305
  #define IDC_SHOW_TTC_MENU 40306
+ #define IDC_OPEN_OTHER_DEVICE_TAB 40307
 +// Lumo: capture a full-page screenshot of the active tab
 +// (Lumo patch 0017).
 +#define IDC_LUMO_FULL_PAGE_SCREENSHOT 40307
@@ -13,10 +12,9 @@ index b8e2810..52d3f34 100644
  // Spell-check
  #define IDC_SPELLCHECK_SUGGESTION_0     41000
 diff --git a/chrome/app/generated_resources.grd b/chrome/app/generated_resources.grd
-index b34ba25..5d938e0 100644
 --- a/chrome/app/generated_resources.grd
 +++ b/chrome/app/generated_resources.grd
-@@ -19160,9 +19160,24 @@ Please help our engineers fix this problem. Tell us what happened right before y
+@@ -17854,9 +17854,24 @@
      <message name="IDS_LUMO_LAUNCH_THORIUM_PROFILE" desc="App menu item that launches Lumo with the original Thorium user profile data directory.">
        もともとのThoriumのユーザープロファイルデータの保存場所から起動
      </message>
@@ -42,7 +40,6 @@ index b34ba25..5d938e0 100644
        アプリメニューに「もともとのThoriumのユーザープロファイルデータの保存場所から起動」を追加します。誤って押してしまうのを防ぐため、既定では表示されません。
      </message>
 diff --git a/chrome/app/resources/generated_resources_ja.xtb b/chrome/app/resources/generated_resources_ja.xtb
-index 7dd02d5..7dab4c7 100644
 --- a/chrome/app/resources/generated_resources_ja.xtb
 +++ b/chrome/app/resources/generated_resources_ja.xtb
 @@ -1,6 +1,10 @@
@@ -57,41 +54,24 @@ index 7dd02d5..7dab4c7 100644
  <translation id="1001360573085135660">クリックして権限を切り替えます。</translation>
  <translation id="1002085272681738789">タブが再びアクティブになりました</translation>
 diff --git a/chrome/browser/ui/browser_command_controller.cc b/chrome/browser/ui/browser_command_controller.cc
-index 1cd273b..bd31ef7 100644
 --- a/chrome/browser/ui/browser_command_controller.cc
 +++ b/chrome/browser/ui/browser_command_controller.cc
-@@ -9,22 +9,30 @@
- #include <algorithm>
+@@ -10,6 +10,14 @@
  #include <string>
+ #include <string_view>
  
 +#include "base/base64.h"
- #include "base/check_deref.h"
- #include "base/command_line.h"
- #include "base/debug/debugging_buildflags.h"
- #include "base/files/file_path.h"
- #include "base/path_service.h"
- #include "base/process/launch.h"
 +#include "base/files/file_util.h"
- #include "base/debug/profiler.h"
- #include "base/feature_list.h"
- #include "base/functional/bind.h"
- #include "base/i18n/number_formatting.h"
- #include "base/i18n/rtl.h"
 +#include "base/json/json_reader.h"
 +#include "base/json/json_writer.h"
 +#include "base/memory/weak_ptr.h"
- #include "base/metrics/histogram_functions.h"
- #include "base/metrics/user_metrics.h"
- #include "base/notimplemented.h"
- #include "base/strings/strcat.h"
 +#include "base/strings/stringprintf.h"
 +#include "base/task/thread_pool.h"
- #include "base/time/time.h"
 +#include "base/values.h"
- #include "build/branding_buildflags.h"
- #include "build/build_config.h"
- #include "chrome/app/chrome_command_ids.h"
-@@ -34,6 +42,7 @@
+ #include "base/check_deref.h"
+ #include "base/command_line.h"
+ #include "base/debug/debugging_buildflags.h"
+@@ -35,6 +43,7 @@
  #include "chrome/browser/browsing_data/browsing_data_important_sites_util.h"
  #include "chrome/browser/defaults.h"
  #include "chrome/browser/devtools/devtools_window.h"
@@ -99,7 +79,7 @@ index 1cd273b..bd31ef7 100644
  #include "chrome/browser/enterprise/isolated_mode/isolated_mode_settings_service_factory.h"
  #include "chrome/browser/feedback/public/feedback_source.h"
  #include "chrome/browser/feedback/show_feedback_page.h"
-@@ -44,6 +53,9 @@
+@@ -45,6 +54,9 @@
  #include "chrome/browser/glic/public/glic_keyed_service_factory.h"
  #include "chrome/browser/glic/public/service/glic_instance_coordinator.h"
  #include "chrome/browser/lifetime/application_lifetime.h"
@@ -108,10 +88,10 @@ index 1cd273b..bd31ef7 100644
 +#include "chrome/browser/notifications/notification_handler.h"
  #include "chrome/browser/prefs/incognito_mode_prefs.h"
  #include "chrome/browser/profiles/profile.h"
- #include "chrome/browser/profiles/profile_window.h"
-@@ -138,6 +150,9 @@
- #include "components/tabs/public/tab_interface.h"
+ #include "chrome/browser/profiles/profile_manager.h"
+@@ -142,6 +154,9 @@
  #include "components/translate/core/browser/translate_manager.h"
+ #include "components/web_distiller/core/web_distiller_features.h"
  #include "components/zoom/zoom_controller.h"
 +#include "components/vector_icons/vector_icons.h"
 +#include "content/public/browser/devtools_agent_host.h"
@@ -119,24 +99,21 @@ index 1cd273b..bd31ef7 100644
  #include "content/public/browser/navigation_controller.h"
  #include "content/public/browser/navigation_entry.h"
  #include "content/public/browser/render_frame_host.h"
-@@ -153,9 +168,16 @@
- #include "ui/accessibility/accessibility_features.h"
+@@ -159,6 +174,13 @@
  #include "ui/actions/actions.h"
  #include "ui/base/l10n/l10n_util.h"
+ #include "ui/base/mojom/window_open_disposition.mojom.h"
 +#include "ui/base/models/image_model.h"
- #include "ui/base/ui_base_features.h"
- #include "ui/base/window_open_disposition.h"
 +#include "ui/color/color_id.h"
- #include "ui/events/keycodes/keyboard_codes.h"
 +#include "ui/message_center/public/cpp/message_center_constants.h"
 +#include "ui/message_center/public/cpp/notification.h"
 +#include "ui/message_center/public/cpp/notification_delegate.h"
 +#include "ui/message_center/public/cpp/notifier_id.h"
 +#include "url/gurl.h"
+ #include "ui/base/ui_base_features.h"
+ #include "ui/events/keycodes/keyboard_codes.h"
  
- #if !BUILDFLAG(IS_ANDROID)
- #include "chrome/browser/devtools/devtools_policy_dialog.h"
-@@ -280,6 +302,225 @@ actions::ActionItem* FindAction(actions::ActionId action_id,
+@@ -290,6 +312,225 @@
    return actions::ActionManager::Get().FindAction(action_id, root_action_item);
  }
  
@@ -362,7 +339,7 @@ index 1cd273b..bd31ef7 100644
  #if BUILDFLAG(IS_CHROMEOS)
  bool IsLockedForOnTask(BrowserWindowInterface* browser) {
    if (features::IsUseUnifiedLockedStateControllerEnabled()) {
-@@ -1626,6 +1867,24 @@ void BrowserCommandController::HandleCommandWithDisposition(
+@@ -1687,6 +1928,24 @@
        break;
      }
  #endif  // BUILDFLAG(IS_WIN)
@@ -387,7 +364,7 @@ index 1cd273b..bd31ef7 100644
      case IDC_OPEN_GLIC: {
        auto* service =
            glic::GlicKeyedServiceFactory::GetGlicKeyedService(profile());
-@@ -1902,6 +2161,12 @@ void BrowserCommandController::InitCommandState() {
+@@ -1981,6 +2240,12 @@
        IDC_LUMO_LAUNCH_THORIUM_PROFILE,
        base::FeatureList::IsEnabled(features::kLumoLaunchThoriumProfile));
  #endif
@@ -399,12 +376,11 @@ index 1cd273b..bd31ef7 100644
 +      base::FeatureList::IsEnabled(features::kLumoFullPageScreenshot));
    command_updater_->UpdateCommandEnabled(IDC_FIND_AND_EDIT_MENU, true);
    command_updater_->UpdateCommandEnabled(IDC_SAVE_AND_SHARE_MENU, true);
-   command_updater_->UpdateCommandEnabled(IDC_SHOW_READING_MODE_SIDE_PANEL,
+   command_updater_->UpdateCommandEnabled(IDC_SHOW_READING_MODE, true);
 diff --git a/chrome/browser/ui/toolbar/app_menu_model.cc b/chrome/browser/ui/toolbar/app_menu_model.cc
-index e126fa4..7229584 100644
 --- a/chrome/browser/ui/toolbar/app_menu_model.cc
 +++ b/chrome/browser/ui/toolbar/app_menu_model.cc
-@@ -2222,6 +2222,15 @@ void AppMenuModel::Build() {
+@@ -2269,6 +2269,15 @@
    }
  #endif
  

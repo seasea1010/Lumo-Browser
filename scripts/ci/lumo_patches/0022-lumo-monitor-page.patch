@@ -1,8 +1,7 @@
 diff --git a/chrome/app/settings_strings.grdp b/chrome/app/settings_strings.grdp
-index 0ef216a..6eb8af7 100644
 --- a/chrome/app/settings_strings.grdp
 +++ b/chrome/app/settings_strings.grdp
-@@ -4559,4 +4559,52 @@
+@@ -4389,4 +4389,52 @@
    <message name="IDS_SETTINGS_DICTATION_SHORTCUT_CLEAR_LABEL" translateable="false" desc="Accessibility label for the clear keyboard shortcut button icon.">
      Clear keyboard shortcut
    </message>
@@ -56,10 +55,9 @@ index 0ef216a..6eb8af7 100644
 +    </message>
  </grit-part>
 diff --git a/chrome/browser/resources/settings/BUILD.gn b/chrome/browser/resources/settings/BUILD.gn
-index 41aaa73..444f9c2 100644
 --- a/chrome/browser/resources/settings/BUILD.gn
 +++ b/chrome/browser/resources/settings/BUILD.gn
-@@ -295,6 +295,9 @@ build_webui("build") {
+@@ -283,6 +283,9 @@
      "i18n_setup.ts",
      "icons.html.ts",
      "lazy_load.ts",
@@ -69,7 +67,7 @@ index 41aaa73..444f9c2 100644
      "metrics_browser_proxy.ts",
      "on_startup_page/on_startup_browser_proxy.ts",
      "on_startup_page/on_startup_page.html.ts",
-@@ -606,6 +609,7 @@ build_webui("build") {
+@@ -691,6 +694,7 @@
      "languages_page/languages_page.css",
      "languages_page/languages_page_index.css",
      "languages_page/spell_check_page.css",
@@ -79,7 +77,6 @@ index 41aaa73..444f9c2 100644
      "people_page/account_page.css",
 diff --git a/chrome/browser/resources/settings/lumo_monitor_page/lumo_monitor_browser_proxy.ts b/chrome/browser/resources/settings/lumo_monitor_page/lumo_monitor_browser_proxy.ts
 new file mode 100644
-index 0000000..4267d3c
 --- /dev/null
 +++ b/chrome/browser/resources/settings/lumo_monitor_page/lumo_monitor_browser_proxy.ts
 @@ -0,0 +1,61 @@
@@ -146,7 +143,6 @@ index 0000000..4267d3c
 +let instance: LumoMonitorBrowserProxy|null = null;
 diff --git a/chrome/browser/resources/settings/lumo_monitor_page/lumo_monitor_page.css b/chrome/browser/resources/settings/lumo_monitor_page/lumo_monitor_page.css
 new file mode 100644
-index 0000000..0e1d375
 --- /dev/null
 +++ b/chrome/browser/resources/settings/lumo_monitor_page/lumo_monitor_page.css
 @@ -0,0 +1,18 @@
@@ -170,7 +166,6 @@ index 0000000..0e1d375
 +}
 diff --git a/chrome/browser/resources/settings/lumo_monitor_page/lumo_monitor_page.html.ts b/chrome/browser/resources/settings/lumo_monitor_page/lumo_monitor_page.html.ts
 new file mode 100644
-index 0000000..90a1329
 --- /dev/null
 +++ b/chrome/browser/resources/settings/lumo_monitor_page/lumo_monitor_page.html.ts
 @@ -0,0 +1,114 @@
@@ -290,7 +285,6 @@ index 0000000..90a1329
 +}
 diff --git a/chrome/browser/resources/settings/lumo_monitor_page/lumo_monitor_page.ts b/chrome/browser/resources/settings/lumo_monitor_page/lumo_monitor_page.ts
 new file mode 100644
-index 0000000..8c94363
 --- /dev/null
 +++ b/chrome/browser/resources/settings/lumo_monitor_page/lumo_monitor_page.ts
 @@ -0,0 +1,163 @@
@@ -458,10 +452,9 @@ index 0000000..8c94363
 +customElements.define(
 +    SettingsLumoMonitorPageElement.is, SettingsLumoMonitorPageElement);
 diff --git a/chrome/browser/resources/settings/route.ts b/chrome/browser/resources/settings/route.ts
-index d733ae8..a318826 100644
 --- a/chrome/browser/resources/settings/route.ts
 +++ b/chrome/browser/resources/settings/route.ts
-@@ -146,6 +146,13 @@ function createRoutes(): SettingsRoutes {
+@@ -181,6 +181,13 @@
    r.ABOUT = r.BASIC.createSection(
        '/help', 'about', loadTimeData.getString('aboutPageTitle'));
  
@@ -476,22 +469,20 @@ index d733ae8..a318826 100644
    r.SEARCH = r.BASIC.createSection(
        '/search', 'search', loadTimeData.getString('searchPageTitle'));
 diff --git a/chrome/browser/resources/settings/router.ts b/chrome/browser/resources/settings/router.ts
-index 5c07af7..efdb42d 100644
 --- a/chrome/browser/resources/settings/router.ts
 +++ b/chrome/browser/resources/settings/router.ts
-@@ -42,6 +42,7 @@ export interface SettingsRoutes {
+@@ -42,6 +42,7 @@
    IDENTITY_DOCS: Route;
    INLINE_CUE_MENU: Route;
    LANGUAGES: Route;
 +  LUMO_MONITOR: Route;
    MANAGE_PROFILE: Route;
    OFFER_WRITING_HELP: Route;
-   ON_STARTUP: Route;
+   // <if expr="_google_chrome">
 diff --git a/chrome/browser/resources/settings/settings.ts b/chrome/browser/resources/settings/settings.ts
-index c1f2379..21b5461 100644
 --- a/chrome/browser/resources/settings/settings.ts
 +++ b/chrome/browser/resources/settings/settings.ts
-@@ -47,6 +47,9 @@ export type {OpenWindowProxy} from 'chrome://resources/js/open_window_proxy.js';
+@@ -44,6 +44,9 @@
  export {PluralStringProxyImpl} from 'chrome://resources/js/plural_string_proxy.js';
  export {getTrustedHTML} from 'chrome://resources/js/static_types.js';
  export {SettingsAboutPageElement} from './about_page/about_page.js';
@@ -499,13 +490,12 @@ index c1f2379..21b5461 100644
 +export {LumoMonitorBrowserProxyImpl} from './lumo_monitor_page/lumo_monitor_browser_proxy.js';
 +export type {LumoMonitorInfo, LumoMonitorBrowserProxy} from './lumo_monitor_page/lumo_monitor_browser_proxy.js';
  export {ControlledRadioButtonElement} from './controls/controlled_radio_button.js';
+ export {DEFAULT_CHECKED_VALUE, DEFAULT_UNCHECKED_VALUE} from './controls/settings_boolean_control_mixin.js';
  export {SettingsDropdownMenuElement} from './controls/settings_dropdown_menu.js';
- export {SettingsRadioGroupElement} from './controls/settings_radio_group.js';
 diff --git a/chrome/browser/resources/settings/settings_main/settings_main.ts b/chrome/browser/resources/settings/settings_main/settings_main.ts
 --- a/chrome/browser/resources/settings/settings_main/settings_main.ts
 +++ b/chrome/browser/resources/settings/settings_main/settings_main.ts
-@@ -15,7 +15,8 @@ import 'chrome://resources/cr_elements/icons.html.js';
- import '../about_page/about_page.js';
+@@ -13,6 +13,7 @@
  import '../ai_page/ai_page_index.js';
  import '../appearance_page/appearance_page_index.js';
  import '../autofill_page/autofill_page_index.js';
@@ -513,29 +503,10 @@ diff --git a/chrome/browser/resources/settings/settings_main/settings_main.ts b/
  import '../on_startup_page/on_startup_page.js';
  import '../people_page/people_page_index.js';
  import '../performance_page/performance_page_index.js';
-diff --git a/chrome/browser/resources/settings/settings_main/settings_main.html b/chrome/browser/resources/settings/settings_main/settings_main.html
-index 2ef4dca..a5f0481 100644
---- a/chrome/browser/resources/settings/settings_main/settings_main.html
-+++ b/chrome/browser/resources/settings/settings_main/settings_main.html
-@@ -205,4 +205,13 @@
-       </settings-about-page>
-     </template>
-   </div>
-+
-+  <div slot="view" id="lumoMonitor">
-+    <template is="dom-if" if="[[renderPlugin_(
-+        routes_.LUMO_MONITOR, lastRoute_, inSearchMode_)]]">
-+      <settings-lumo-monitor-page role="main"
-+          class="cr-centered-card-container">
-+      </settings-lumo-monitor-page>
-+    </template>
-+  </div>
- </cr-view-manager>
 diff --git a/chrome/browser/ui/webui/settings/BUILD.gn b/chrome/browser/ui/webui/settings/BUILD.gn
-index 3219735..f855c1b 100644
 --- a/chrome/browser/ui/webui/settings/BUILD.gn
 +++ b/chrome/browser/ui/webui/settings/BUILD.gn
-@@ -23,6 +23,7 @@ source_set("settings") {
+@@ -37,6 +37,7 @@
      "hats_handler.h",
      "import_data_handler.h",
      "languages_handler.h",
@@ -543,7 +514,7 @@ index 3219735..f855c1b 100644
      "metrics_reporting_handler.h",
      "omnibox_everywhere_settings_handler.h",
      "on_startup_handler.h",
-@@ -151,6 +152,7 @@ source_set("impl") {
+@@ -171,6 +172,7 @@
      "hats_handler.cc",
      "import_data_handler.cc",
      "languages_handler.cc",
@@ -553,7 +524,6 @@ index 3219735..f855c1b 100644
      "on_startup_handler.cc",
 diff --git a/chrome/browser/ui/webui/settings/lumo_monitor_handler.cc b/chrome/browser/ui/webui/settings/lumo_monitor_handler.cc
 new file mode 100644
-index 0000000..6962a1c
 --- /dev/null
 +++ b/chrome/browser/ui/webui/settings/lumo_monitor_handler.cc
 @@ -0,0 +1,354 @@
@@ -913,7 +883,6 @@ index 0000000..6962a1c
 +}  // namespace settings
 diff --git a/chrome/browser/ui/webui/settings/lumo_monitor_handler.h b/chrome/browser/ui/webui/settings/lumo_monitor_handler.h
 new file mode 100644
-index 0000000..e6ffdf5
 --- /dev/null
 +++ b/chrome/browser/ui/webui/settings/lumo_monitor_handler.h
 @@ -0,0 +1,99 @@
@@ -1017,10 +986,9 @@ index 0000000..e6ffdf5
 +
 +#endif  // CHROME_BROWSER_UI_WEBUI_SETTINGS_LUMO_MONITOR_HANDLER_H_
 diff --git a/chrome/browser/ui/webui/settings/settings_localized_strings_provider.cc b/chrome/browser/ui/webui/settings/settings_localized_strings_provider.cc
-index c035e90..e3f759d 100644
 --- a/chrome/browser/ui/webui/settings/settings_localized_strings_provider.cc
 +++ b/chrome/browser/ui/webui/settings/settings_localized_strings_provider.cc
-@@ -326,6 +326,34 @@ void AddAboutStrings(content::WebUIDataSource* html_source, Profile* profile) {
+@@ -338,6 +338,34 @@
        {"aboutUpgradeUpdatingPercent", IDS_SETTINGS_UPGRADE_UPDATING_PERCENT},
        {"aboutGetHelpUsingChrome", IDS_SETTINGS_GET_HELP_USING_CHROME},
        {"aboutPageTitle", IDS_SETTINGS_ABOUT_PROGRAM},
@@ -1056,10 +1024,9 @@ index c035e90..e3f759d 100644
        {"aboutLearnMoreUpdatingErrors",
         IDS_SETTINGS_ABOUT_PAGE_LEARN_MORE_UPDATE_ERRORS},
 diff --git a/chrome/browser/ui/webui/settings/settings_ui.cc b/chrome/browser/ui/webui/settings/settings_ui.cc
-index b473e27..b53e0a7 100644
 --- a/chrome/browser/ui/webui/settings/settings_ui.cc
 +++ b/chrome/browser/ui/webui/settings/settings_ui.cc
-@@ -60,6 +60,7 @@
+@@ -62,6 +62,7 @@
  #include "chrome/browser/ui/webui/plural_string_handler.h"
  #include "chrome/browser/ui/webui/sanitized_image/sanitized_image_source.h"
  #include "chrome/browser/ui/webui/settings/about_handler.h"
@@ -1067,7 +1034,7 @@ index b473e27..b53e0a7 100644
  #include "chrome/browser/ui/webui/settings/accessibility_main_handler.h"
  #include "chrome/browser/ui/webui/settings/appearance_handler.h"
  #include "chrome/browser/ui/webui/settings/browser_lifetime_handler.h"
-@@ -435,6 +436,9 @@ SettingsUI::SettingsUI(content::WebUI* web_ui)
+@@ -473,6 +474,9 @@
                autofill::features::kAutofillAiWalletShopping));
  
    AddSettingsPageUIHandler(std::make_unique<AboutHandler>(profile));

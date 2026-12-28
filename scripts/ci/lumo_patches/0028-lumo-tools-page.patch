@@ -1167,10 +1167,10 @@ index 0000000..1bb8bb1
 +
 +  /* ---------------- ハッシュ・セキュリティ ---------------- */
 +  {id: 'md5', cat: 'hash', name: 'MD5 ハッシュ', kind: 'io',
-+   desc: 'テキストの MD5 を計算します（純 JavaScript 実装）。',
++   desc: 'テキストの MD5 を計算します（純 JavaScript 実装）。MD5は互換用で、セキュリティ用途には使えません。',
 +   fn: text => md5Hex(utf8Bytes(text))},
 +  {id: 'sha1', cat: 'hash', name: 'SHA-1 ハッシュ', kind: 'io',
-+   desc: 'テキストの SHA-1 を計算します。',
++   desc: 'テキストの SHA-1 を計算します。SHA-1は互換用で、セキュリティ用途には使えません。',
 +   fn: text => shaHex('SHA-1', utf8Bytes(text))},
 +  {id: 'sha256', cat: 'hash', name: 'SHA-256 ハッシュ', kind: 'io',
 +   desc: 'テキストの SHA-256 を計算します。',

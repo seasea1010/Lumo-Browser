@@ -273,25 +273,40 @@ index 0000000..390e5a1
 +}  // namespace lumo
 +
 +#endif  // CHROME_BROWSER_LUMO_LUMO_AMO_USER_AGENT_HELPER_H_
-diff --git a/chrome/browser/ui/tab_helpers.cc b/chrome/browser/ui/tab_helpers.cc
-index f7e2862..1af8851 100644
---- a/chrome/browser/ui/tab_helpers.cc
-+++ b/chrome/browser/ui/tab_helpers.cc
-@@ -20,6 +20,7 @@
- #include "chrome/browser/browser_process.h"
- #include "chrome/browser/buildflags.h"
- #include "chrome/browser/chained_back_navigation_tracker.h"
+diff --git a/chrome/browser/ui/tabs/tab_features.cc b/chrome/browser/ui/tabs/tab_features.cc
+--- a/chrome/browser/ui/tabs/tab_features.cc
++++ b/chrome/browser/ui/tabs/tab_features.cc
+@@ -62,6 +62,7 @@
+ #include "chrome/browser/loader/from_gws_navigation_and_keep_alive_request_observer.h"
+ #include "chrome/browser/login_detection/login_detection_tab_helper.h"
+ #include "chrome/browser/lookalikes/safety_tip_web_contents_observer.h"
 +#include "chrome/browser/lumo/lumo_amo_user_agent_helper.h"
- #include "chrome/browser/chrome_content_browser_client.h"
- #include "chrome/browser/commerce/shopping_service_factory.h"
- #include "chrome/browser/content_settings/host_content_settings_map_factory.h"
-@@ -307,6 +308,9 @@ void TabHelpers::AttachTabHelpers(WebContents* web_contents,
-     BreadcrumbManagerTabHelper::CreateForWebContents(web_contents);
-   }
-   ChainedBackNavigationTracker::CreateForWebContents(web_contents);
+ #include "chrome/browser/media/media_engagement_service.h"
+ #include "chrome/browser/metrics/variations/google_groups_manager_factory.h"
+ #include "chrome/browser/multistep_filter/chrome_filter_navigation_observer.h"
+@@ -1307,6 +1308,13 @@ void TabFeatures::Init(TabInterface& tab, Profile* profile) {
+   chained_back_navigation_tracker_ =
+       GetUserDataFactory().CreateInstance<ChainedBackNavigationTracker>(
+           tab, tab, tab.GetContents());
+ 
 +  // Lumo (patch 0058, task 46): per-tab Firefox user-agent override
-+  // for addons.mozilla.org only.
-+  lumo::LumoAmoUserAgentHelper::CreateForWebContents(web_contents);
-   chrome_browser_net::NetErrorTabHelper::CreateForWebContents(web_contents);
-   // Password manager and password reuse detection rely on ChromeAutofillClient
-   // initialized by browser autofill, which is gated by enable_browser_autofill.
++  // for addons.mozilla.org only. Chromium 159 removed
++  // tab_helpers.cc; TabFeatures::Init is its successor, and
++  // WillDiscardContents below recreates the helper on the
++  // replacement WebContents when a tab's contents are swapped.
++  lumo::LumoAmoUserAgentHelper::CreateForWebContents(tab.GetContents());
++
+   file_system_access_tab_helper_ =
+       std::make_unique<FileSystemAccessTabHelper>(tab.GetContents());
+@@ -1995,7 +2003,11 @@ void TabFeatures::WillDiscardContents(tabs::TabInterface* tab,
+   chained_back_navigation_tracker_.reset();
+   chained_back_navigation_tracker_ =
+       GetUserDataFactory().CreateInstance<ChainedBackNavigationTracker>(
+           *tab, *tab, new_contents);
+ 
++  // Lumo (patch 0058, task 46): recreate the AMO user-agent
++  // helper on the replacement contents (see Init above).
++  lumo::LumoAmoUserAgentHelper::CreateForWebContents(new_contents);
++
+   file_system_access_tab_helper_ =
+       std::make_unique<FileSystemAccessTabHelper>(new_contents);

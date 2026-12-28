@@ -1,9 +1,8 @@
 diff --git a/chrome/browser/resources/new_tab_page/lumo_ntp_customizer.ts b/chrome/browser/resources/new_tab_page/lumo_ntp_customizer.ts
 new file mode 100644
-index 0000000..0000000
 --- /dev/null
 +++ b/chrome/browser/resources/new_tab_page/lumo_ntp_customizer.ts
-@@ -100,0 +100,594 @@
+@@ -0,0 +1,594 @@
 +// Copyright 2026 The Lumo Authors
 +// Lumo NTP customization (patch 0052, task 38): renders the
 +// customized new tab page from the lumo.ntp.config dictionary
@@ -600,10 +599,9 @@ index 0000000..0000000
 +});
 diff --git a/chrome/browser/resources/new_tab_page/lumo_ntp_customizer.css b/chrome/browser/resources/new_tab_page/lumo_ntp_customizer.css
 new file mode 100644
-index 0000000..0000000
 --- /dev/null
 +++ b/chrome/browser/resources/new_tab_page/lumo_ntp_customizer.css
-@@ -100,0 +100,125 @@
+@@ -0,0 +1,125 @@
 +/* Copyright 2026 The Lumo Authors
 + * Lumo NTP customization (patch 0052, task 38): flat styling for
 + * the customized new tab page. All geometry and colors come from
@@ -730,32 +728,43 @@ index 0000000..0000000
 +  padding: 24px;
 +}
 diff --git a/chrome/browser/ui/webui/new_tab_page/new_tab_page_ui.cc b/chrome/browser/ui/webui/new_tab_page/new_tab_page_ui.cc
-index 94af8d9..c2df2e4 100644
 --- a/chrome/browser/ui/webui/new_tab_page/new_tab_page_ui.cc
 +++ b/chrome/browser/ui/webui/new_tab_page/new_tab_page_ui.cc
-@@ -69,2 +69,3 @@
+@@ -27,6 +27,7 @@
+ #include "chrome/browser/ui/webui/new_tab_page/core/new_tab_page_mojo_handlers.h"
+ #include "chrome/browser/ui/webui/new_tab_page/core/ntp_load_time_data.h"
  #include "chrome/browser/ui/webui/new_tab_page/new_tab_page_handler.h"
 +#include "chrome/browser/ui/webui/side_panel/customize_chrome/lumo_ntp_customize_handler.h"
- #include "chrome/browser/ui/webui/new_tab_page/untrusted_source.h"
-@@ -921,6 +921,8 @@ NewTabPageUI::NewTabPageUI(content::WebUI* web_ui)
+ #include "chrome/browser/ui/webui/page_not_available_for_guest/page_not_available_for_guest_ui.h"
+ #include "chrome/common/buildflags.h"
+ #include "chrome/common/pref_names.h"
+@@ -169,6 +170,8 @@
  
-   auto* source = CreateAndAddNewTabPageUiHtmlSource(
-       profile_, session_allows_drag_and_drop);
+   ntp::AddThirdPartyCookieGrants(profile_);
+ 
 +  web_ui->AddMessageHandler(std::make_unique<LumoNtpCustomizeHandler>(
 +      profile_->GetPrefs()));
  // TODO(b/502297163): Implement for Android.
- #if BUILDFLAG(IS_ANDROID)
-   bool wallpaper_search_button_enabled = false;
+ #if !BUILDFLAG(IS_ANDROID)
+   // Store basic theme info in load time data to make the background color and
 diff --git a/chrome/browser/resources/new_tab_page/new_tab_page.ts b/chrome/browser/resources/new_tab_page/new_tab_page.ts
-index 0000000..0000000 100644
-@@ -100,2 +100,3 @@
+--- a/chrome/browser/resources/new_tab_page/new_tab_page.ts
++++ b/chrome/browser/resources/new_tab_page/new_tab_page.ts
+@@ -27,6 +27,7 @@
+ export {InputSource, QueryActionOverride, SearchboxOverride, SearchboxTutorial, SuggestInventory} from 'chrome://resources/mojo/components/omnibox/browser/fusebox_action.mojom-webui.js';
+ export {IconType} from 'chrome://resources/mojo/components/omnibox/browser/suggest_template_info.mojom-webui.js';
  export {AppElement, CONTEXTUAL_ENTRYPOINT_ELEMENT_ID, CUSTOMIZE_CHROME_BUTTON_ELEMENT_ID, NtpCustomizeChromeEntryPoint, NtpElement} from './app.js';
 +import './lumo_ntp_customizer.js';
  export {BackgroundManager} from './background_manager.js';
+ export {CustomizeDialogPage} from './customize_dialog_types.js';
+ export {C2PA_MARKER, hasC2paMetadata, MAX_C2PA_PIXELS, MAX_C2PA_SEARCH_BYTES, processFile, SUPPORTED_C2PA_FILE_TYPES} from './image_processor.js';
 diff --git a/chrome/browser/resources/new_tab_page/new_tab_page.html b/chrome/browser/resources/new_tab_page/new_tab_page.html
-index 0000000..0000000 100644
-@@ -100,2 +100,11 @@
-     <ntp-app></ntp-app>
+--- a/chrome/browser/resources/new_tab_page/new_tab_page.html
++++ b/chrome/browser/resources/new_tab_page/new_tab_page.html
+@@ -35,6 +35,15 @@
+       <iframe id="backgroundImage" slot="backgroundImage"
+           src="$i18nRaw{backgroundImageUrl}"></iframe>
+     </ntp-app>
 +  <div id="lumo-ntp-root">
 +    <div class="lumo-bg-filter"></div>
 +    <div class="lumo-bg-overlay"></div>
@@ -766,24 +775,32 @@ index 0000000..0000000 100644
 +    <div class="lumo-widgets"></div>
 +  </div>
      <script type="module" src="new_tab_page.js"></script>
+     <link rel="stylesheet" href="chrome://resources/css/text_defaults_md.css">
+     <link rel="stylesheet" href="chrome://theme/colors.css?sets=ui,chrome">
 diff --git a/chrome/browser/resources/new_tab_page/new_tab_page.gni b/chrome/browser/resources/new_tab_page/new_tab_page.gni
-index 0000000..0000000 100644
-@@ -100,2 +100,3 @@
+--- a/chrome/browser/resources/new_tab_page/new_tab_page.gni
++++ b/chrome/browser/resources/new_tab_page/new_tab_page.gni
+@@ -28,6 +28,7 @@
+                  "metrics_utils.ts",
+                  "new_tab_page_eager.ts",
                   "new_tab_page.ts",
 +                 "lumo_ntp_customizer.ts",
                   "ntp_composebox.html.ts",
-@@ -100,2 +100,3 @@
+                  "ntp_composebox_context_menu.html.ts",
+                  "ntp_composebox.ts",
+@@ -61,6 +62,7 @@
+       "lhs_brandmark.css",
+       "lhs_ghost_loader.css",
        "logo.css",
 +      "lumo_ntp_customizer.css",
        "ntp_composebox.css",
-diff --git a/chrome/browser/resources/new_tab_page/BUILD.gn b/chrome/browser/resources/new_tab_page/BUILD.gn
-index 0000000..0000000 100644
---- a/chrome/browser/resources/new_tab_page/BUILD.gn
-+++ b/chrome/browser/resources/new_tab_page/BUILD.gn
-@@ -100,5 +100,6 @@
-   ts_definitions = [
-     "//tools/typescript/definitions/chrome_histograms.d.ts",
-+    "//tools/typescript/definitions/chrome_send.d.ts",
-     "//tools/typescript/definitions/metrics_private.d.ts",
-     "//tools/typescript/definitions/pending.d.ts",
-   ]
+       "ntp_searchbox.css",
+       "voice_search_overlay.css",
+@@ -127,6 +129,7 @@
+ 
+ ntp_ts_definitions = [
+   "//tools/typescript/definitions/chrome_histograms.d.ts",
++  "//tools/typescript/definitions/chrome_send.d.ts",
+   "//tools/typescript/definitions/metrics_private.d.ts",
+   "//tools/typescript/definitions/pending.d.ts",
+ ]
