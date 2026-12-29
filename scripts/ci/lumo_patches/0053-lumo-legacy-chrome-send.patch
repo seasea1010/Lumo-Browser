@@ -13,15 +13,16 @@ diff --git a/ui/webui/resources/tools/build_webui.gni b/ui/webui/resources/tools
          "//chrome/browser/resources/family_link_user_internals",
          "//chrome/browser/resources/feedback",
          "//chrome/browser/resources/history",
-@@ -614,6 +619,11 @@
+@@ -614,6 +619,12 @@
          "//chrome/browser/resources/media_router/cast_feedback",
          "//chrome/browser/resources/media_router/internals",
          "//chrome/browser/resources/memory_internals",
 +        # Lumo (patch 0053): the new tab page customizer (patch
 +        # 0052) talks to its WebUIMessageHandler via chrome.send,
-+        # so this target needs the legacy exemption. Mojo-izing the
++        # so these targets need the legacy exemption. Mojo-izing the
 +        # new tab page service is future work.
 +        "//chrome/browser/resources/new_tab_page",
++        "//chrome/browser/resources/new_tab_page_extension",
          "//chrome/browser/resources/omnibox_internals",
          "//chrome/browser/resources/password_manager",
          "//chrome/browser/resources/predictors",
