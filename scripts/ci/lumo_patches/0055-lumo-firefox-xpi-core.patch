@@ -658,7 +658,7 @@ index 0000000..f74c3bc
 +    const std::string* frame = images->FindString("theme_frame");
 +    if (frame && IsSvgPath(*frame)) {
 +      AddWarning(warnings,
-+                 Dropped the SVG 'theme_frame' image: Lumo theme "
++                 "Dropped the SVG 'theme_frame' image: Lumo theme "
 +                 "images must be bitmap images.");
 +      frame = nullptr;
 +    }
