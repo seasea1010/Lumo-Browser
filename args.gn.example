@@ -63,9 +63,13 @@ is_component_ffmpeg = false
 enable_library_cdms = true
 enable_widevine = true
 bundle_widevine_cdm = true
-enable_cdm_storage_id = true
+# CDM Storage IDは切る（#79の失敗で判明）：Windowsでは
+# cdm_storage_id.ccがRLZ必須（enable_rlz=falseだと#error）なうえ、
+# alternate_cdm_storage_id_key未設定・非Googleブランドでは
+# storage_id_keyが空で計算が必ず空を返すため、trueでも元々不活性だった。
+enable_cdm_storage_id = false
 # セキュリティ第1弾（2026-12-21）：RLZはGoogleブランド向けの追跡部品で、
-# Chromiumブランドでは不活性の可能性が高いが、明示的に切る。失うものなし。
+# Chromiumブランドでは不活性の可能性が高いが、明示的に切る。
 enable_rlz = false
 ignore_missing_widevine_signing_cert = true
 enable_media_drm_storage = true
