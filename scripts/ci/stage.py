@@ -5341,6 +5341,30 @@ def write_args_gn(args, ctx):
     out_dir.mkdir(parents=True, exist_ok=True)
     text = template.read_text(encoding="utf-8")
 
+    # Build #79 died in build-4 (after ~16 hours) because
+    # enable_cdm_storage_id=true with enable_rlz=false does not
+    # compile on Windows: chrome/browser/media/cdm_storage_id.cc
+    # has `#error "RLZ must be enabled on Windows/Mac"`. The
+    # preflight only compiles patch-touched sources, so an
+    # args-only conflict like this slipped through. Refuse the
+    # combination here, in build-1, instead. (Storage ID was
+    # inert anyway: without a CDM storage id key its computation
+    # always returns empty.)
+    def _arg_is_true(name):
+        return re.search(
+            rf"^\s*{re.escape(name)}\s*=\s*true\b",
+            text, re.MULTILINE) is not None
+
+    if _arg_is_true("enable_cdm_storage_id") and not _arg_is_true(
+            "enable_rlz"):
+        raise StageError(
+            "args.gn template sets enable_cdm_storage_id=true "
+            "with enable_rlz not true; cdm_storage_id.cc does "
+            "not compile on Windows without RLZ (build #79). "
+            "Set enable_cdm_storage_id=false or enable_rlz=true "
+            "in args.gn.example."
+        )
+
     keys = {
         "google_api_key": os.environ.get("GOOGLE_API_KEY", ""),
         "google_default_client_id": os.environ.get(
