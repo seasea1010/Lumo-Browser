@@ -45,7 +45,7 @@ diff --git a/chrome/browser/ui/tabs/tab_strip_model.cc b/chrome/browser/ui/tabs/
 +    // Lumo (patch 0042): the discard item is enabled whenever the
 +    // tab has contents that are not discarded yet.
 +    case CommandDiscardTab: {
-+      WebContents* contents = GetWebContentsAt(context_index);
++      WebContents* contents = context_tab_ptr->GetContents();
 +      auto* lifecycle_unit =
 +          contents ? resource_coordinator::TabLifecycleUnitExternal::
 +                         FromWebContents(contents)
@@ -58,7 +58,7 @@ diff --git a/chrome/browser/ui/tabs/tab_strip_model.cc b/chrome/browser/ui/tabs/
      case CommandCloseAllTabs:
        CHECK(delegate()->IsForWebApp(), base::NotFatalUntil::M162);
        CHECK(web_app::HasPinnedHomeTab(this), base::NotFatalUntil::M162);
-@@ -3182,6 +3196,70 @@
+@@ -3182,6 +3196,71 @@
        break;
      }
  
@@ -72,7 +72,8 @@ diff --git a/chrome/browser/ui/tabs/tab_strip_model.cc b/chrome/browser/ui/tabs/
 +          selection_model_.size());
 +      base::RecordAction(UserMetricsAction("TabContextMenu_DiscardTab"));
 +
-+      std::vector<int> indices = GetIndicesForCommand(context_index);
++      std::vector<int> indices =
++          GetIndicesForCommand(GetIndexOfTab(context_tab_ptr));
 +      std::vector<tabs::TabInterface*> tabs = GetTabsAtIndices(indices);
 +
 +      // A visible (active) tab cannot be discarded. If the active
